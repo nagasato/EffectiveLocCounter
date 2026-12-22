@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EffectiveLocCounter.Cli/EffectiveLocCounter.Cli.csproj" />
+    <Project Path="src/EffectiveLocCounter.Core/EffectiveLocCounter.Core.csproj" />
+    <Project Path="src/EffectiveLocCounter.WinForms/EffectiveLocCounter.WinForms.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EffectiveLocCounter.Tests/EffectiveLocCounter.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,221 @@
+using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Core.Presets;
+
+namespace EffectiveLocCounter.Cli;
+
+public sealed record CliArguments
+{
+    public string? TargetDirectory { get; init; }
+    public ExportFormat? Format { get; init; }
+    public string? OutputPath { get; init; }
+    public string? ConfigPath { get; init; }
+    public AnalysisPresetKind? Preset { get; init; }
+    public bool FullPath { get; init; }
+    public bool IncludeBreakdown { get; init; }
+    public bool IncludeTotal { get; init; }
+    public bool IncludeExcludedFiles { get; init; }
+    public bool? UseBom { get; init; }
+    public bool ShowHelp { get; init; }
+
+    public static bool TryParse(string[] args, out CliArguments parsed, out string? errorMessage)
+    {
+        string? targetDir = null;
+        ExportFormat? format = null;
+        string? outputPath = null;
+        string? configPath = null;
+        AnalysisPresetKind? preset = null;
+        var fullPath = false;
+        var includeBreakdown = false;
+        var includeTotal = false;
+        var includeExcluded = false;
+        bool? useBom = null;
+        var showHelp = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            switch (arg)
+            {
+                case "-h":
+                case "--help":
+                    showHelp = true;
+                    break;
+
+                case "-f":
+                case "--format":
+                    if (i + 1 >= args.Length)
+                    {
+                        errorMessage = $"{arg} には tsv または csv を指定してください。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    var fmtVal = args[++i].Trim().ToLowerInvariant();
+                    if (fmtVal == "tsv") format = ExportFormat.Tsv;
+                    else if (fmtVal == "csv") format = ExportFormat.Csv;
+                    else
+                    {
+                        errorMessage = $"不正な形式です: {fmtVal}（tsv または csv を指定してください）。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    break;
+
+                case "-o":
+                case "--output":
+                    if (i + 1 >= args.Length)
+                    {
+                        errorMessage = $"{arg} には出力先ファイルパスを指定してください。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    outputPath = NormalizePathArgument(args[++i]);
+                    break;
+
+                case "-c":
+                case "--config":
+                    if (i + 1 >= args.Length)
+                    {
+                        errorMessage = $"{arg} には設定JSONファイルパスを指定してください。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    configPath = NormalizePathArgument(args[++i]);
+                    break;
+
+                case "-p":
+                case "--preset":
+                    if (i + 1 >= args.Length)
+                    {
+                        errorMessage = $"{arg} には all / basic / logic のいずれかを指定してください。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    var presetStr = args[++i];
+                    if (!AnalysisPresets.TryParsePreset(presetStr, out var parsedPreset))
+                    {
+                        errorMessage = $"不正なプリセットです: {presetStr}（all / basic / logic のいずれかを指定してください）。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    preset = parsedPreset;
+                    break;
+
+                case "--full-path":
+                    fullPath = true;
+                    break;
+
+                case "--include-breakdown":
+                    includeBreakdown = true;
+                    break;
+
+                case "--include-total":
+                    includeTotal = true;
+                    break;
+
+                case "--include-excluded-files":
+                    includeExcluded = true;
+                    break;
+
+                case "--bom":
+                    useBom = true;
+                    break;
+
+                case "--no-bom":
+                    useBom = false;
+                    break;
+
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        errorMessage = $"未知のオプションです: {arg}";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+
+                    if (targetDir is not null)
+                    {
+                        errorMessage = $"対象フォルダが複数指定されています: {arg}";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+
+                    targetDir = NormalizePathArgument(arg);
+                    break;
+            }
+        }
+
+        if (!showHelp && string.IsNullOrWhiteSpace(targetDir))
+        {
+            errorMessage = "対象フォルダを指定してください。詳細は --help を参照してください。";
+            parsed = new CliArguments();
+            return false;
+        }
+
+        errorMessage = null;
+        parsed = new CliArguments
+        {
+            TargetDirectory = targetDir,
+            Format = format,
+            OutputPath = outputPath,
+            ConfigPath = configPath,
+            Preset = preset,
+            FullPath = fullPath,
+            IncludeBreakdown = includeBreakdown,
+            IncludeTotal = includeTotal,
+            IncludeExcludedFiles = includeExcluded,
+            UseBom = useBom,
+            ShowHelp = showHelp
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// Windows で "C:\Repo\" のように末尾バックスラッシュ付きで渡された際に混入する末尾クォートを正規化する (m-2)。
+    /// </summary>
+    public static string NormalizePathArgument(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.EndsWith('"') && !trimmed.StartsWith('"'))
+        {
+            trimmed = trimmed.TrimEnd('"');
+        }
+        else if (trimmed.Length >= 2 && trimmed.StartsWith('"') && trimmed.EndsWith('"'))
+        {
+            trimmed = trimmed[1..^1];
+        }
+
+        // ルートパス ("/" や "C:\") 以外の末尾区切り文字を除去（OS非依存で '/' と '\' を処理）
+        if (trimmed.Length > 1 &&
+            (trimmed.EndsWith('\\') || trimmed.EndsWith('/')) &&
+            !(trimmed.Length == 3 && trimmed[1] == ':'))
+        {
+            trimmed = trimmed.TrimEnd('\\', '/');
+        }
+
+        return trimmed;
+    }
+
+    public static string HelpText => """
+        EffectiveLocCounter.Cli - 実質的C#コード行数計測CLI (.NET 10)
+
+        Usage:
+          EffectiveLocCounter.Cli <target-directory> [options]
+
+        Options:
+          -f, --format <tsv|csv>          出力形式（既定: tsv）
+          -o, --output <file-path>        出力先ファイル（省略時は標準出力 stdout へBOMなし出力）
+          -c, --config <settings.json>    WinFormsと共通のJSON設定ファイルを読み込み
+          -p, --preset <all|basic|logic>  プリセット指定（--config より後勝ちで上書き）
+          --full-path                     フォルダパスをフルパスで出力（既定: 相対パス）
+          --include-breakdown             除外内訳カラムを追加出力
+          --include-total                 末尾に TOTAL 合計行を追加
+          --include-excluded-files        自動生成ファイル等も実質行数0として一覧に含める
+          --bom / --no-bom                ファイル保存時の UTF-8 BOM 有無を明示指定（既定: ファイル保存はBOM有）
+          -h, --help                      このヘルプを表示
+
+        Exit Codes:
+          0  正常完了
+          1  引数・設定ファイルエラー
+          2  対象フォルダ不在・致命的I/Oエラー
+        """;
+}

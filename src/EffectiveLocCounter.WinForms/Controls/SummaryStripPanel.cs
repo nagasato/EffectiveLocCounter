@@ -1,0 +1,93 @@
+using System.Globalization;
+using EffectiveLocCounter.Core.Services;
+
+namespace EffectiveLocCounter.WinForms.Controls;
+
+/// <summary>
+/// 一覧上部のサマリーストリップ（総ファイル数・全体行数・実質行数・削減率・エラー詳細リンク・設定変更バナー）。
+/// </summary>
+internal sealed class SummaryStripPanel : Panel
+{
+    private readonly Label _lblFiles = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
+    private readonly Label _lblTotal = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
+    private readonly Label _lblEffective = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), Font = new Font("Yu Gothic UI", 9.5f, FontStyle.Bold), ForeColor = Color.FromArgb(21, 101, 192) };
+    private readonly Label _lblReduction = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), ForeColor = Color.FromArgb(46, 125, 50) };
+    private readonly LinkLabel _lnkFailed = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), Visible = false, LinkColor = Color.Firebrick };
+    private readonly Label _lblDirty = new()
+    {
+        AutoSize = true,
+        Visible = false,
+        BackColor = Color.FromArgb(255, 243, 205),
+        ForeColor = Color.FromArgb(133, 100, 4),
+        Padding = new Padding(6, 2, 6, 2),
+        Margin = new Padding(8, 4, 4, 4),
+        Text = "⚠ 設定変更あり（再解析で一覧・プレビューに反映）"
+    };
+
+    public event EventHandler? FailedLinkClicked;
+
+    public SummaryStripPanel()
+    {
+        Height = 36;
+        Dock = DockStyle.Top;
+        BackColor = Color.FromArgb(245, 247, 250);
+        BorderStyle = BorderStyle.FixedSingle;
+
+        var flow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Padding = new Padding(6, 2, 6, 2)
+        };
+
+        _lnkFailed.LinkClicked += (_, _) => FailedLinkClicked?.Invoke(this, EventArgs.Empty);
+
+        flow.Controls.Add(_lblFiles);
+        flow.Controls.Add(_lblTotal);
+        flow.Controls.Add(_lblEffective);
+        flow.Controls.Add(_lblReduction);
+        flow.Controls.Add(_lnkFailed);
+        flow.Controls.Add(_lblDirty);
+        Controls.Add(flow);
+
+        Reset();
+    }
+
+    public void Reset()
+    {
+        _lblFiles.Text = "対象ファイル: 0件";
+        _lblTotal.Text = "全体行数: 0";
+        _lblEffective.Text = "実質ロジック行数: 0";
+        _lblReduction.Text = "削減率: 0.0%";
+        _lnkFailed.Visible = false;
+        _lblDirty.Visible = false;
+    }
+
+    public void UpdateSummary(FilteredSummaryMetrics metrics, int skippedAutoGenCount, int failedCount, TimeSpan elapsed)
+    {
+        _lblFiles.Text = $"対象ファイル: {metrics.FileCount:N0}件（自動生成除外: {skippedAutoGenCount:N0}件 / {elapsed.TotalMilliseconds:F0}ms）";
+        _lblTotal.Text = $"全体行数: {metrics.TotalLines:N0}";
+        _lblEffective.Text = $"実質ロジック行数: {metrics.EffectiveLines:N0}";
+        _lblReduction.Text = string.Format(
+            CultureInfo.InvariantCulture,
+            "除外: {0:N0}行（削減率 {1:F1}%）",
+            metrics.ExcludedLines,
+            metrics.ReductionRatio * 100.0);
+
+        if (failedCount > 0)
+        {
+            _lnkFailed.Text = $"スキップ/エラー: {failedCount:N0}件（詳細）";
+            _lnkFailed.Visible = true;
+        }
+        else
+        {
+            _lnkFailed.Visible = false;
+        }
+    }
+
+    public void SetDirtyWarning(bool isDirty)
+    {
+        _lblDirty.Visible = isDirty;
+    }
+}
