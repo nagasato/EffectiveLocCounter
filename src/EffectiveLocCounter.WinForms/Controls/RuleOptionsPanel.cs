@@ -6,7 +6,7 @@ namespace EffectiveLocCounter.WinForms.Controls;
 /// <summary>
 /// 左ペインの設定パネル（除外ルールチェックボックス群・プリセット・カスタム除外・出力オプション・JSON入出力）。
 /// </summary>
-internal sealed class RuleOptionsPanel : UserControl
+public sealed class RuleOptionsPanel : UserControl
 {
     private bool _suppressEvents;
 

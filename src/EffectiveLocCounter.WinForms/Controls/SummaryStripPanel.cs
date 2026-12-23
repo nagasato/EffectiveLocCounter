@@ -6,7 +6,7 @@ namespace EffectiveLocCounter.WinForms.Controls;
 /// <summary>
 /// 一覧上部のサマリーストリップ（総ファイル数・全体行数・実質行数・削減率・エラー詳細リンク・設定変更バナー）。
 /// </summary>
-internal sealed class SummaryStripPanel : Panel
+public sealed class SummaryStripPanel : UserControl
 {
     private readonly Label _lblFiles = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
     private readonly Label _lblTotal = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };

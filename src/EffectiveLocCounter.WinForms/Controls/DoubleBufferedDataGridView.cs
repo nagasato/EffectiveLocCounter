@@ -5,7 +5,7 @@ namespace EffectiveLocCounter.WinForms.Controls;
 /// <summary>
 /// protected の DoubleBuffered を有効化し、チラつきを抑えた DataGridView サブクラス (M-5)。
 /// </summary>
-internal sealed class DoubleBufferedDataGridView : DataGridView
+public sealed class DoubleBufferedDataGridView : DataGridView
 {
     public DoubleBufferedDataGridView()
     {

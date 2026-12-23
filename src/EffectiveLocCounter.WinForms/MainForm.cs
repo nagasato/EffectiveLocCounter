@@ -1,4 +1,3 @@
-using System.Globalization;
 using EffectiveLocCounter.Core.Analyzers;
 using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.IO;
@@ -8,36 +7,10 @@ using EffectiveLocCounter.WinForms.Controls;
 
 namespace EffectiveLocCounter.WinForms;
 
-public sealed partial class MainForm : Form
+public partial class MainForm : Form
 {
     private readonly AnalyzerRegistry _registry;
     private readonly DirectoryScanner _scanner;
-
-    // 上部バー
-    private readonly TextBox _txtFolder = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right, PlaceholderText = "対象フォルダを指定するか、ここにドラッグ＆ドロップしてください..." };
-    private readonly Button _btnBrowse = new() { Text = "参照...", Width = 76 };
-    private readonly Button _btnScan = new() { Text = "解析開始", Width = 92, BackColor = Color.FromArgb(25, 118, 210), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-    private readonly Button _btnCancel = new() { Text = "キャンセル", Width = 84, Enabled = false };
-    private readonly ProgressBar _progressBar = new() { Dock = DockStyle.Fill, Style = ProgressBarStyle.Continuous, Height = 16 };
-    private readonly Label _lblProgress = new() { AutoSize = true, Text = "待機中", ForeColor = Color.DimGray };
-
-    // サマリー＆設定
-    private readonly SummaryStripPanel _summaryStrip = new();
-    private readonly RuleOptionsPanel _optionsPanel = new();
-
-    // 右ペイン上部（検索・出力・一覧）
-    private readonly TextBox _txtSearch = new() { Width = 240, PlaceholderText = "フォルダ / ファイル名で絞り込み..." };
-    private readonly Button _btnCopy = new() { Text = "TSV/CSVコピー", AutoSize = true, Enabled = false };
-    private readonly Button _btnSave = new() { Text = "ファイル保存...", AutoSize = true, Enabled = false };
-    private readonly DoubleBufferedDataGridView _grid = new() { Dock = DockStyle.Fill };
-
-    // 右ペイン下部（行レベル色分けプレビュー）
-    private readonly Label _lblPreviewFile = new() { AutoSize = true, Font = new Font("Yu Gothic UI", 9f, FontStyle.Bold), Text = "プレビュー: 一覧からファイルを選択してください" };
-    private readonly Label _lblMatchedRules = new() { AutoSize = true, ForeColor = Color.DimGray, Text = string.Empty };
-    private readonly RadioButton _rbPreviewAll = new() { Text = "すべて", AutoSize = true, Checked = true };
-    private readonly RadioButton _rbPreviewCounted = new() { Text = "ロジックのみ", AutoSize = true };
-    private readonly RadioButton _rbPreviewExcluded = new() { Text = "除外のみ", AutoSize = true };
-    private readonly LinePreviewListView _previewList = new() { Dock = DockStyle.Fill };
 
     private DirectoryAnalysisSummary? _lastSummary;
     private IReadOnlyList<FileAnalysisResult> _displayedFiles = [];
@@ -46,239 +19,117 @@ public sealed partial class MainForm : Form
     private CancellationTokenSource? _previewCts;
     private readonly string? _startupFolder;
 
-    public MainForm(string? startupFolder = null)
+    public MainForm() : this(null)
+    {
+    }
+
+    public MainForm(string? startupFolder)
     {
         _startupFolder = startupFolder;
         _registry = new AnalyzerRegistry([new CSharpLineAnalyzer()]);
         _scanner = new DirectoryScanner(_registry);
 
         InitializeComponent();
-        BuildLayout();
-        ConfigureGrid();
-        WireEvents();
+        // AutoGenerateColumns は [Browsable(false)] のため Designer 保存で消えないようここで設定する
+        grid.AutoGenerateColumns = false;
 
         // 保存済み設定の復元
         var settings = SettingsStore.LoadOrDefault();
-        _optionsPanel.LoadFromSettings(settings);
+        optionsPanel.LoadFromSettings(settings);
         if (!string.IsNullOrWhiteSpace(startupFolder))
         {
-            _txtFolder.Text = startupFolder;
+            txtFolder.Text = startupFolder;
         }
         else if (!string.IsNullOrWhiteSpace(settings.LastTargetDirectory))
         {
-            _txtFolder.Text = settings.LastTargetDirectory;
+            txtFolder.Text = settings.LastTargetDirectory;
         }
     }
 
-    private void BuildLayout()
+    private async void MainForm_Shown(object? sender, EventArgs e)
     {
-        AllowDrop = true;
-
-        // 1. 上部入力・進捗パネル
-        var topPanel = new TableLayoutPanel
+        if (!string.IsNullOrWhiteSpace(_startupFolder) && Directory.Exists(_startupFolder))
         {
-            Dock = DockStyle.Top,
-            ColumnCount = 5,
-            RowCount = 2,
-            Height = 68,
-            Padding = new Padding(8, 6, 8, 4)
-        };
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        topPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        topPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-
-        var lblFolder = new Label { Text = "対象フォルダ:", AutoSize = true, Anchor = AnchorStyles.Left };
-        _txtFolder.Dock = DockStyle.Fill;
-        _btnScan.FlatAppearance.BorderSize = 0;
-
-        topPanel.Controls.Add(lblFolder, 0, 0);
-        topPanel.Controls.Add(_txtFolder, 1, 0);
-        topPanel.Controls.Add(_btnBrowse, 2, 0);
-        topPanel.Controls.Add(_btnScan, 3, 0);
-        topPanel.Controls.Add(_btnCancel, 4, 0);
-
-        topPanel.Controls.Add(_progressBar, 0, 1);
-        topPanel.SetColumnSpan(_progressBar, 3);
-        topPanel.Controls.Add(_lblProgress, 3, 1);
-        topPanel.SetColumnSpan(_lblProgress, 2);
-
-        // 2. メイン SplitContainer（左：設定パネル / 右：一覧＋プレビュー）
-        var mainSplit = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            Orientation = Orientation.Vertical,
-            SplitterDistance = 320,
-            Panel1MinSize = 260,
-            Panel2MinSize = 500
-        };
-        mainSplit.Panel1.Controls.Add(_optionsPanel);
-
-        // 3. 右ペイン（上：一覧グリッド / 下：行色分けプレビュー）
-        var rightSplit = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            Orientation = Orientation.Horizontal,
-            SplitterDistance = 360,
-            Panel1MinSize = 180,
-            Panel2MinSize = 180
-        };
-
-        // 右上：ツールバー＋DataGridView
-        var gridToolbar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 36,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Padding = new Padding(6, 5, 6, 4)
-        };
-        gridToolbar.Controls.Add(new Label { Text = "絞り込み:", AutoSize = true, Margin = new Padding(0, 5, 4, 0) });
-        gridToolbar.Controls.Add(_txtSearch);
-        gridToolbar.Controls.Add(_btnCopy);
-        gridToolbar.Controls.Add(_btnSave);
-
-        rightSplit.Panel1.Controls.Add(_grid);
-        rightSplit.Panel1.Controls.Add(gridToolbar);
-
-        // 右下：プレビューヘッダ＋仮想ListView
-        var previewHeader = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            ColumnCount = 2,
-            RowCount = 2,
-            Height = 52,
-            BackColor = Color.FromArgb(248, 249, 252),
-            Padding = new Padding(6, 4, 6, 2)
-        };
-        previewHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        previewHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        previewHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-        previewHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-
-        var previewFilterFlow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-        previewFilterFlow.Controls.AddRange([_rbPreviewAll, _rbPreviewCounted, _rbPreviewExcluded]);
-
-        previewHeader.Controls.Add(_lblPreviewFile, 0, 0);
-        previewHeader.Controls.Add(previewFilterFlow, 1, 0);
-        previewHeader.Controls.Add(_lblMatchedRules, 0, 1);
-        previewHeader.SetColumnSpan(_lblMatchedRules, 2);
-
-        rightSplit.Panel2.Controls.Add(_previewList);
-        rightSplit.Panel2.Controls.Add(previewHeader);
-
-        mainSplit.Panel2.Controls.Add(rightSplit);
-
-        // Dock 追加順序に注意（Fill → Top → Top）
-        Controls.Add(mainSplit);
-        Controls.Add(_summaryStrip);
-        Controls.Add(topPanel);
+            await StartScanAsync();
+        }
     }
 
-    private void ConfigureGrid()
+    private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
     {
-        _grid.ReadOnly = true;
-        _grid.AllowUserToAddRows = false;
-        _grid.AllowUserToDeleteRows = false;
-        _grid.AllowUserToResizeRows = false;
-        _grid.MultiSelect = false;
-        _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        _grid.RowHeadersVisible = false;
-        _grid.AutoGenerateColumns = false;
-        // M-5: AllCells 禁止（大量行でフリーズするため固定幅＋Fillを採用）
-        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-        _grid.BackgroundColor = Color.White;
-        _grid.BorderStyle = BorderStyle.FixedSingle;
-
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "FolderPath",
-            DataPropertyName = nameof(FileGridRow.FolderPath),
-            HeaderText = "フォルダパス",
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-            MinimumWidth = 140
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "FileName",
-            DataPropertyName = nameof(FileGridRow.FileName),
-            HeaderText = "ファイル名",
-            Width = 200
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "TotalLines",
-            DataPropertyName = nameof(FileGridRow.TotalLines),
-            HeaderText = "全体行数",
-            Width = 88,
-            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleRight, Format = "N0" }
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "EffectiveLines",
-            DataPropertyName = nameof(FileGridRow.EffectiveLines),
-            HeaderText = "実質行数",
-            Width = 88,
-            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleRight, Format = "N0", Font = new Font("Yu Gothic UI", 9f, FontStyle.Bold) }
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "EffectiveRatioPercent",
-            DataPropertyName = nameof(FileGridRow.EffectiveRatioPercent),
-            HeaderText = "実質率(%)",
-            Width = 82,
-            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleRight, Format = "F1" }
-        });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "Encoding",
-            DataPropertyName = nameof(FileGridRow.DetectedEncoding),
-            HeaderText = "文字コード",
-            Width = 96
-        });
+        SaveCurrentSettingsQuietly();
     }
 
-    private void WireEvents()
+    private void MainForm_Disposed(object? sender, EventArgs e)
     {
-        Shown += async (_, _) =>
-        {
-            if (!string.IsNullOrWhiteSpace(_startupFolder) && Directory.Exists(_startupFolder))
-            {
-                await StartScanAsync();
-            }
-        };
+        _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        _previewCts?.Cancel();
+        _previewCts?.Dispose();
+    }
 
-        FormClosing += (_, _) => SaveCurrentSettingsQuietly();
+    private void btnBrowse_Click(object? sender, EventArgs e)
+    {
+        BrowseFolder();
+    }
 
-        _btnBrowse.Click += (_, _) => BrowseFolder();
-        _btnScan.Click += async (_, _) => await StartScanAsync();
-        _btnCancel.Click += (_, _) => _scanCts?.Cancel();
+    private async void btnScan_Click(object? sender, EventArgs e)
+    {
+        await StartScanAsync();
+    }
 
-        _txtSearch.TextChanged += (_, _) => RefreshGridFilter();
-        _btnCopy.Click += (_, _) => CopyToClipboard();
-        _btnSave.Click += (_, _) => SaveToFile();
+    private void btnCancel_Click(object? sender, EventArgs e)
+    {
+        _scanCts?.Cancel();
+    }
 
-        _grid.SelectionChanged += (_, _) => TriggerDebouncedPreviewLoad();
-        _rbPreviewAll.CheckedChanged += (_, _) => ApplyPreviewFilter();
-        _rbPreviewCounted.CheckedChanged += (_, _) => ApplyPreviewFilter();
-        _rbPreviewExcluded.CheckedChanged += (_, _) => ApplyPreviewFilter();
-        _previewList.SelectedLineChanged += (_, info) => UpdateMatchedRulesLabel(info);
+    private void txtSearch_TextChanged(object? sender, EventArgs e)
+    {
+        RefreshGridFilter();
+    }
 
-        _optionsPanel.SettingsChanged += (_, _) => OnOptionsChanged();
-        _optionsPanel.ExportConfigRequested += (_, _) => ExportSettingsJson();
-        _optionsPanel.ImportConfigRequested += (_, _) => ImportSettingsJson();
+    private void btnCopy_Click(object? sender, EventArgs e)
+    {
+        CopyToClipboard();
+    }
 
-        _summaryStrip.FailedLinkClicked += (_, _) => ShowFailedFilesDialog();
+    private void btnSave_Click(object? sender, EventArgs e)
+    {
+        SaveToFile();
+    }
 
-        // ドラッグ＆ドロップ（フォームおよびテキストボックス）
-        DragEnter += OnDragEnterFolder;
-        DragDrop += OnDragDropFolder;
-        _txtFolder.AllowDrop = true;
-        _txtFolder.DragEnter += OnDragEnterFolder;
-        _txtFolder.DragDrop += OnDragDropFolder;
+    private void grid_SelectionChanged(object? sender, EventArgs e)
+    {
+        TriggerDebouncedPreviewLoad();
+    }
+
+    private void rbPreviewFilter_CheckedChanged(object? sender, EventArgs e)
+    {
+        ApplyPreviewFilter();
+    }
+
+    private void previewList_SelectedLineChanged(object? sender, LineAnalysisInfo? info)
+    {
+        UpdateMatchedRulesLabel(info);
+    }
+
+    private void optionsPanel_SettingsChanged(object? sender, EventArgs e)
+    {
+        OnOptionsChanged();
+    }
+
+    private void optionsPanel_ExportConfigRequested(object? sender, EventArgs e)
+    {
+        ExportSettingsJson();
+    }
+
+    private void optionsPanel_ImportConfigRequested(object? sender, EventArgs e)
+    {
+        ImportSettingsJson();
+    }
+
+    private void summaryStrip_FailedLinkClicked(object? sender, EventArgs e)
+    {
+        ShowFailedFilesDialog();
     }
 
     private void BrowseFolder()
@@ -287,12 +138,12 @@ public sealed partial class MainForm : Form
         {
             Description = "解析対象のC#ソースコードフォルダを選択してください",
             UseDescriptionForTitle = true,
-            InitialDirectory = Directory.Exists(_txtFolder.Text) ? _txtFolder.Text : string.Empty
+            InitialDirectory = Directory.Exists(txtFolder.Text) ? txtFolder.Text : string.Empty
         };
 
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
-            _txtFolder.Text = dialog.SelectedPath;
+            txtFolder.Text = dialog.SelectedPath;
         }
     }
 
@@ -315,14 +166,14 @@ public sealed partial class MainForm : Form
         var folder = Directory.Exists(dropped) ? dropped : Path.GetDirectoryName(dropped);
         if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
         {
-            _txtFolder.Text = folder;
+            txtFolder.Text = folder;
             await StartScanAsync();
         }
     }
 
     private async Task StartScanAsync()
     {
-        var targetDir = _txtFolder.Text.Trim().Trim('"');
+        var targetDir = txtFolder.Text.Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(targetDir) || !Directory.Exists(targetDir))
         {
             MessageBox.Show(this, "有効な対象フォルダを指定してください。", "フォルダ未指定", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -333,24 +184,24 @@ public sealed partial class MainForm : Form
         _scanCts?.Dispose();
         _scanCts = new CancellationTokenSource();
 
-        var optionsSnapshot = _optionsPanel.BuildAnalysisOptions();
+        var optionsSnapshot = optionsPanel.BuildAnalysisOptions();
         SetScanningState(isScanning: true);
-        _previewList.ClearLines();
+        previewList.ClearLines();
         _currentPreviewAllLines = [];
-        _lblPreviewFile.Text = "プレビュー: 解析中...";
-        _lblMatchedRules.Text = string.Empty;
+        lblPreviewFile.Text = "プレビュー: 解析中...";
+        lblMatchedRules.Text = string.Empty;
 
         var progress = new Progress<ScanProgress>(p =>
         {
             if (p.DiscoveredFiles > 0)
             {
-                _progressBar.Maximum = p.DiscoveredFiles;
-                _progressBar.Value = Math.Min(p.ProcessedFiles, p.DiscoveredFiles);
-                _lblProgress.Text = $"{p.ProcessedFiles:N0} / {p.DiscoveredFiles:N0} 件 ({p.CurrentFile})";
+                progressBar.Maximum = p.DiscoveredFiles;
+                progressBar.Value = Math.Min(p.ProcessedFiles, p.DiscoveredFiles);
+                lblProgress.Text = $"{p.ProcessedFiles:N0} / {p.DiscoveredFiles:N0} 件 ({p.CurrentFile})";
             }
             else
             {
-                _lblProgress.Text = "ファイルを探索中...";
+                lblProgress.Text = "ファイルを探索中...";
             }
         });
 
@@ -358,19 +209,19 @@ public sealed partial class MainForm : Form
         {
             var summary = await _scanner.ScanAsync(targetDir, optionsSnapshot, progress, _scanCts.Token);
             _lastSummary = summary;
-            _summaryStrip.SetDirtyWarning(false);
+            summaryStrip.SetDirtyWarning(false);
 
             RefreshGridFilter();
-            _lblProgress.Text = $"完了（{summary.TotalFileCount:N0}件 / {summary.Elapsed.TotalSeconds:F2}秒）";
+            lblProgress.Text = $"完了（{summary.TotalFileCount:N0}件 / {summary.Elapsed.TotalSeconds:F2}秒）";
             SaveCurrentSettingsQuietly();
         }
         catch (OperationCanceledException)
         {
-            _lblProgress.Text = "キャンセルされました";
+            lblProgress.Text = "キャンセルされました";
         }
         catch (Exception ex)
         {
-            _lblProgress.Text = "エラーが発生しました";
+            lblProgress.Text = "エラーが発生しました";
             MessageBox.Show(this, $"解析中にエラーが発生しました:\n{ex.Message}", "解析エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
@@ -381,18 +232,18 @@ public sealed partial class MainForm : Form
 
     private void SetScanningState(bool isScanning)
     {
-        _btnScan.Enabled = !isScanning;
-        _btnBrowse.Enabled = !isScanning;
-        _txtFolder.Enabled = !isScanning;
-        _optionsPanel.Enabled = !isScanning;
-        _btnCancel.Enabled = isScanning;
-        _btnCopy.Enabled = !isScanning && _displayedFiles.Count > 0;
-        _btnSave.Enabled = !isScanning && _displayedFiles.Count > 0;
+        btnScan.Enabled = !isScanning;
+        btnBrowse.Enabled = !isScanning;
+        txtFolder.Enabled = !isScanning;
+        optionsPanel.Enabled = !isScanning;
+        btnCancel.Enabled = isScanning;
+        btnCopy.Enabled = !isScanning && _displayedFiles.Count > 0;
+        btnSave.Enabled = !isScanning && _displayedFiles.Count > 0;
 
         if (isScanning)
         {
-            _progressBar.Value = 0;
-            _lblProgress.Text = "開始しています...";
+            progressBar.Value = 0;
+            lblProgress.Text = "開始しています...";
         }
     }
 
@@ -403,23 +254,23 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        var useFullPath = _optionsPanel.BuildExportSettings().UseFullPath;
-        _displayedFiles = ResultQueryService.FilterByKeyword(_lastSummary.Files, _txtSearch.Text);
+        var useFullPath = optionsPanel.BuildExportSettings().UseFullPath;
+        _displayedFiles = ResultQueryService.FilterByKeyword(_lastSummary.Files, txtSearch.Text);
         var metrics = ResultQueryService.ComputeMetrics(_displayedFiles);
-        _summaryStrip.UpdateSummary(metrics, _lastSummary.SkippedAutoGeneratedCount, _lastSummary.FailedFiles.Count, _lastSummary.Elapsed);
+        summaryStrip.UpdateSummary(metrics, _lastSummary.SkippedAutoGeneratedCount, _lastSummary.FailedFiles.Count, _lastSummary.Elapsed);
 
         var rows = _displayedFiles.Select(f => new FileGridRow(f, useFullPath)).ToList();
-        _grid.DataSource = new SortableBindingList<FileGridRow>(rows);
+        grid.DataSource = new SortableBindingList<FileGridRow>(rows);
 
-        _btnCopy.Enabled = _displayedFiles.Count > 0;
-        _btnSave.Enabled = _displayedFiles.Count > 0;
+        btnCopy.Enabled = _displayedFiles.Count > 0;
+        btnSave.Enabled = _displayedFiles.Count > 0;
 
         if (_displayedFiles.Count == 0)
         {
-            _previewList.ClearLines();
+            previewList.ClearLines();
             _currentPreviewAllLines = [];
-            _lblPreviewFile.Text = "プレビュー: 該当ファイルなし";
-            _lblMatchedRules.Text = string.Empty;
+            lblPreviewFile.Text = "プレビュー: 該当ファイルなし";
+            lblMatchedRules.Text = string.Empty;
         }
     }
 
@@ -430,9 +281,9 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        var currentOptions = _optionsPanel.BuildAnalysisOptions();
+        var currentOptions = optionsPanel.BuildAnalysisOptions();
         var isDirty = ResultQueryService.HasOptionsChanged(_lastSummary, currentOptions);
-        _summaryStrip.SetDirtyWarning(isDirty);
+        summaryStrip.SetDirtyWarning(isDirty);
 
         // フルパス/相対パス表示だけは即座にグリッドへ反映
         RefreshGridFilter();
@@ -449,7 +300,7 @@ public sealed partial class MainForm : Form
         _previewCts = new CancellationTokenSource();
         var ct = _previewCts.Token;
 
-        if (_lastSummary is null || _grid.CurrentRow?.DataBoundItem is not FileGridRow row)
+        if (_lastSummary is null || grid.CurrentRow?.DataBoundItem is not FileGridRow row)
         {
             return;
         }
@@ -458,7 +309,7 @@ public sealed partial class MainForm : Form
         {
             await Task.Delay(50, ct);
             var targetFile = row.Source;
-            _lblPreviewFile.Text = $"プレビュー読込中: {targetFile.RelativeFolderPath}\\{targetFile.FileName}...";
+            lblPreviewFile.Text = $"プレビュー読込中: {targetFile.RelativeFolderPath}\\{targetFile.FileName}...";
 
             var detailed = await Task.Run(
                 () => _scanner.AnalyzeSingleFileAsync(
@@ -476,8 +327,8 @@ public sealed partial class MainForm : Form
 
             _currentPreviewAllLines = detailed.LineDetails ?? [];
             var warningSuffix = detailed.ParseWarning is not null ? $"  [⚠ {detailed.ParseWarning}]" : string.Empty;
-            _lblPreviewFile.Text = $"プレビュー: {detailed.RelativeFolderPath}\\{detailed.FileName}  ({detailed.DetectedEncoding} / 全体 {detailed.TotalLines:N0} 行 / 実質 {detailed.EffectiveLines:N0} 行){warningSuffix}";
-            _lblMatchedRules.Text = "行をクリックすると重複該当ルールを表示します（Ctrl+Cで選択行コピー）";
+            lblPreviewFile.Text = $"プレビュー: {detailed.RelativeFolderPath}\\{detailed.FileName}  ({detailed.DetectedEncoding} / 全体 {detailed.TotalLines:N0} 行 / 実質 {detailed.EffectiveLines:N0} 行){warningSuffix}";
+            lblMatchedRules.Text = "行をクリックすると重複該当ルールを表示します（Ctrl+Cで選択行コピー）";
 
             ApplyPreviewFilter();
         }
@@ -487,39 +338,39 @@ public sealed partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            _lblPreviewFile.Text = $"プレビュー読込エラー: {ex.Message}";
+            lblPreviewFile.Text = $"プレビュー読込エラー: {ex.Message}";
         }
     }
 
     private void ApplyPreviewFilter()
     {
-        var mode = _rbPreviewCounted.Checked
+        var mode = rbPreviewCounted.Checked
             ? PreviewFilterMode.CountedOnly
-            : _rbPreviewExcluded.Checked
+            : rbPreviewExcluded.Checked
                 ? PreviewFilterMode.ExcludedOnly
                 : PreviewFilterMode.All;
 
         var filtered = ResultQueryService.FilterPreviewLines(_currentPreviewAllLines, mode);
-        _previewList.SetLines(filtered);
+        previewList.SetLines(filtered);
     }
 
     private void UpdateMatchedRulesLabel(LineAnalysisInfo? info)
     {
         if (info is null)
         {
-            _lblMatchedRules.Text = string.Empty;
+            lblMatchedRules.Text = string.Empty;
             return;
         }
 
         var (_, _, _, _, primaryLabel) = LinePreviewListView.GetStyle(info.PrimaryClassification);
         var state = info.IsCounted ? "カウント対象" : "除外";
         var flagsText = info.MatchedRules == LineRuleFlags.None ? "なし" : info.MatchedRules.ToString();
-        _lblMatchedRules.Text = $"行 {info.LineNumber}: [{primaryLabel}] ({state})  |  該当フラグ: {flagsText}";
+        lblMatchedRules.Text = $"行 {info.LineNumber}: [{primaryLabel}] ({state})  |  該当フラグ: {flagsText}";
     }
 
     private IReadOnlyList<FileAnalysisResult> GetOrderedDisplayedFiles()
     {
-        if (_grid.DataSource is SortableBindingList<FileGridRow> bound)
+        if (grid.DataSource is SortableBindingList<FileGridRow> bound)
         {
             return bound.Select(r => r.Source).ToList();
         }
@@ -531,11 +382,11 @@ public sealed partial class MainForm : Form
         var files = GetOrderedDisplayedFiles();
         if (files.Count == 0) return;
 
-        var exportSettings = _optionsPanel.BuildExportSettings();
+        var exportSettings = optionsPanel.BuildExportSettings();
         // M-7: クリップボードコピーはBOMなし
         var text = TabularExporter.ExportToString(files, exportSettings);
         Clipboard.SetText(text);
-        _lblProgress.Text = $"クリップボードに {exportSettings.Format.ToString().ToUpperInvariant()} 形式でコピーしました（{files.Count:N0}件）";
+        lblProgress.Text = $"クリップボードに {exportSettings.Format.ToString().ToUpperInvariant()} 形式でコピーしました（{files.Count:N0}件）";
     }
 
     private void SaveToFile()
@@ -543,7 +394,7 @@ public sealed partial class MainForm : Form
         var files = GetOrderedDisplayedFiles();
         if (files.Count == 0) return;
 
-        var exportSettings = _optionsPanel.BuildExportSettings();
+        var exportSettings = optionsPanel.BuildExportSettings();
         var isCsv = exportSettings.Format == ExportFormat.Csv;
 
         using var dialog = new SaveFileDialog
@@ -572,7 +423,7 @@ public sealed partial class MainForm : Form
                 }
 
                 TabularExporter.ExportToFile(files, exportSettings, dialog.FileName);
-                _lblProgress.Text = $"保存しました: {dialog.FileName}";
+                lblProgress.Text = $"保存しました: {dialog.FileName}";
                 SaveCurrentSettingsQuietly();
             }
             catch (Exception ex)
@@ -596,9 +447,9 @@ public sealed partial class MainForm : Form
         {
             try
             {
-                var settings = _optionsPanel.BuildAppSettings(_txtFolder.Text.Trim());
+                var settings = optionsPanel.BuildAppSettings(txtFolder.Text.Trim());
                 SettingsStore.Save(settings, dialog.FileName);
-                _lblProgress.Text = $"設定JSONを保存しました: {dialog.FileName}";
+                lblProgress.Text = $"設定JSONを保存しました: {dialog.FileName}";
             }
             catch (Exception ex)
             {
@@ -620,9 +471,9 @@ public sealed partial class MainForm : Form
             try
             {
                 var loaded = SettingsStore.LoadStrict(dialog.FileName);
-                _optionsPanel.LoadFromSettings(loaded);
+                optionsPanel.LoadFromSettings(loaded);
                 OnOptionsChanged();
-                _lblProgress.Text = $"設定JSONを読み込みました: {dialog.FileName}";
+                lblProgress.Text = $"設定JSONを読み込みました: {dialog.FileName}";
             }
             catch (Exception ex)
             {
@@ -663,7 +514,7 @@ public sealed partial class MainForm : Form
     {
         try
         {
-            var settings = _optionsPanel.BuildAppSettings(_txtFolder.Text.Trim());
+            var settings = optionsPanel.BuildAppSettings(txtFolder.Text.Trim());
             SettingsStore.Save(settings);
         }
         catch

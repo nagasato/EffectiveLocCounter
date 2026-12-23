@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 using EffectiveLocCounter.Core.Models;
 
@@ -9,7 +10,7 @@ namespace EffectiveLocCounter.WinForms.Controls;
 /// ・TextFormatFlags.NoPrefix により C# の '&amp;&amp;' ニーモニック化けを完全防止
 /// ・最長行のO(N)幅計算で横スクロールを正確に確保
 /// </summary>
-internal sealed class LinePreviewListView : ListView
+public sealed class LinePreviewListView : ListView
 {
     private const TextFormatFlags CodeDrawFlags =
         TextFormatFlags.NoPrefix |
@@ -37,6 +38,10 @@ internal sealed class LinePreviewListView : ListView
     private readonly Pen _gridPen = new(Color.FromArgb(235, 235, 235));
 
     public event EventHandler<LineAnalysisInfo?>? SelectedLineChanged;
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public new ColumnHeaderCollection Columns => base.Columns;
 
     public LinePreviewListView()
     {
