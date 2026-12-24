@@ -5,7 +5,8 @@ namespace EffectiveLocCounter.Core.IO;
 public sealed record TextReadResult(
     bool IsBinary,
     string Content,
-    string DetectedEncoding);
+    string DetectedEncoding,
+    bool IsTruncated = false);
 
 /// <summary>
 /// UTF-32 / UTF-8(BOM) / UTF-16 LE・BE(BOM) / 厳密UTF-8 / Shift_JIS(CP932) の自動判別読込。
@@ -62,7 +63,7 @@ public static class TextEncodingDetector
     {
         if (bytes.Length == 0)
         {
-            return new TextReadResult(false, string.Empty, "UTF-8");
+            return new TextReadResult(false, string.Empty, "UTF-8", isTruncatedPrefix);
         }
 
         // 1. UTF-32 BOM (must be checked BEFORE UTF-16 LE because FF FE 00 00 starts with FF FE)
@@ -71,12 +72,12 @@ public static class TextEncodingDetector
             if (bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
             {
                 var enc = new UTF32Encoding(bigEndian: false, byteOrderMark: true);
-                return new TextReadResult(false, enc.GetString(bytes, 4, bytes.Length - 4), "UTF-32 LE (BOM)");
+                return new TextReadResult(false, enc.GetString(bytes, 4, bytes.Length - 4), "UTF-32 LE (BOM)", isTruncatedPrefix);
             }
             if (bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF)
             {
                 var enc = new UTF32Encoding(bigEndian: true, byteOrderMark: true);
-                return new TextReadResult(false, enc.GetString(bytes, 4, bytes.Length - 4), "UTF-32 BE (BOM)");
+                return new TextReadResult(false, enc.GetString(bytes, 4, bytes.Length - 4), "UTF-32 BE (BOM)", isTruncatedPrefix);
             }
         }
 
@@ -85,7 +86,7 @@ public static class TextEncodingDetector
         {
             var length = TrimIncompleteUtf8Tail(bytes, 3, bytes.Length - 3, isTruncatedPrefix);
             var text = Encoding.UTF8.GetString(bytes, 3, length);
-            return new TextReadResult(false, text, "UTF-8 (BOM)");
+            return new TextReadResult(false, text, "UTF-8 (BOM)", isTruncatedPrefix);
         }
 
         // 3. UTF-16 LE / BE BOM
@@ -95,20 +96,20 @@ public static class TextEncodingDetector
             {
                 var byteCount = bytes.Length - 2;
                 if (isTruncatedPrefix && (byteCount & 1) == 1) byteCount--;
-                return new TextReadResult(false, Encoding.Unicode.GetString(bytes, 2, byteCount), "UTF-16 LE (BOM)");
+                return new TextReadResult(false, Encoding.Unicode.GetString(bytes, 2, byteCount), "UTF-16 LE (BOM)", isTruncatedPrefix);
             }
             if (bytes[0] == 0xFE && bytes[1] == 0xFF)
             {
                 var byteCount = bytes.Length - 2;
                 if (isTruncatedPrefix && (byteCount & 1) == 1) byteCount--;
-                return new TextReadResult(false, Encoding.BigEndianUnicode.GetString(bytes, 2, byteCount), "UTF-16 BE (BOM)");
+                return new TextReadResult(false, Encoding.BigEndianUnicode.GetString(bytes, 2, byteCount), "UTF-16 BE (BOM)", isTruncatedPrefix);
             }
         }
 
         // 4. BOMなしファイルに NUL バイトが含まれていればバイナリ扱い
         if (Array.IndexOf(bytes, (byte)0x00) >= 0)
         {
-            return new TextReadResult(true, string.Empty, "Binary");
+            return new TextReadResult(true, string.Empty, "Binary", isTruncatedPrefix);
         }
 
         // 5. 厳密 UTF-8 検証（プレフィックス途中切れは末尾の不完全マルチバイトを除外して検証）
@@ -116,13 +117,13 @@ public static class TextEncodingDetector
         {
             var utf8Len = TrimIncompleteUtf8Tail(bytes, 0, bytes.Length, isTruncatedPrefix);
             var text = StrictUtf8NoBom.GetString(bytes, 0, utf8Len);
-            return new TextReadResult(false, text, "UTF-8");
+            return new TextReadResult(false, text, "UTF-8", isTruncatedPrefix);
         }
         catch (DecoderFallbackException)
         {
             // 6. Shift_JIS (CP932) フォールバック
             var text = ShiftJisEncoding.GetString(bytes);
-            return new TextReadResult(false, text, "Shift_JIS");
+            return new TextReadResult(false, text, "Shift_JIS", isTruncatedPrefix);
         }
     }
 
