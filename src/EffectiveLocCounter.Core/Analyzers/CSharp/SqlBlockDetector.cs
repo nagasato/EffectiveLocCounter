@@ -26,11 +26,11 @@ internal static class SqlBlockDetector
         @"|\b(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|INDEX|PROCEDURE|PROC|FUNCTION|TRIGGER)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static readonly Regex SelectWordRegex = new(@"\bSELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex FromWordRegex = new(@"\bFROM\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex LeadingSelectRegex = new(@"^[\s(]*SELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b(?!\.\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex EnglishFromProseRegex = new(@"\GFROM\s+(?:THE|A|AN|YOUR|THIS|THESE|OUR|ANY)\s+(?!AS\b)[A-Za-z_]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex SelectWordRegex = new(@"(?<![@:])\bSELECT\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex FromWordRegex = new(@"(?<![@:])\bFROM\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex LeadingSelectRegex = new(@"^[\s(]*SELECT\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b(?!\.\w|\s*,)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex EnglishFromProseRegex = new(@"\GFROM\s+(?:THE|A|AN|YOUR|THIS|THESE|OUR|ANY)\s+(?!AS\b)(?<next>[A-Za-z_]{2,}\w*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // M-3: 単独の \bAS\b や緩い [@:]\w+（メール・URI・メンション等）を除外し、英語メッセージ誤検知を防ぐSQL固有シグナル
     private static readonly Regex SqlAuxSignalRegex = new(
@@ -188,13 +188,54 @@ internal static class SqlBlockDetector
     {
         for (var match = FromWordRegex.Match(cleaned, startIndex); match.Success; match = match.NextMatch())
         {
-            if (!EnglishFromProseRegex.IsMatch(cleaned, match.Index))
+            var proseMatch = EnglishFromProseRegex.Match(cleaned, match.Index);
+            if (!proseMatch.Success)
+            {
+                return true;
+            }
+
+            var nextGroup = proseMatch.Groups["next"];
+            if (HasQualifiedIdentifierReference(cleaned, nextGroup.Value, nextGroup.Index))
             {
                 return true;
             }
         }
         return false;
     }
+
+    private static bool HasQualifiedIdentifierReference(string text, string identifier, int declarationIndex)
+    {
+        if (string.IsNullOrEmpty(identifier))
+        {
+            return false;
+        }
+
+        var searchStart = 0;
+        while (searchStart < text.Length)
+        {
+            var idx = text.IndexOf(identifier, searchStart, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return false;
+            }
+
+            var afterIdx = idx + identifier.Length;
+            var leftBoundary = idx == 0 || !IsWordChar(text[idx - 1]);
+            var qualifiedRight = afterIdx + 1 < text.Length &&
+                                 text[afterIdx] == '.' &&
+                                 IsWordChar(text[afterIdx + 1]);
+            if (idx != declarationIndex && leftBoundary && qualifiedRight)
+            {
+                return true;
+            }
+
+            searchStart = idx + 1;
+        }
+
+        return false;
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     private static void ApplyStringBuilderSqlCompression(SyntaxNode root, LineTokenProjection projection)
     {

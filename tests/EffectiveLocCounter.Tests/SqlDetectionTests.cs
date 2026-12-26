@@ -359,4 +359,94 @@ public sealed class SqlDetectionTests
         Assert.True(SqlBlockDetector.IsSqlText("DECLARE @name NVARCHAR(100);\nSELECT @name = Name\nFROM Users"));
         Assert.True(SqlBlockDetector.IsSqlText("SET @count = (SELECT COUNT(Id)\nFROM Users)"));
     }
+
+    [Fact]
+    public void ReviewRegressions_ProjectionCommasAndImplicitAliases_DetectedAsSql()
+    {
+        // Finding 1: projection-list commas after determiner-homograph column names
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a, @b\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a , @b\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a, b\nFROM Users"));
+
+        // Finding 2: FROM clauses with implicit aliases (1-letter and referenced multi-letter)
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT t.Id\nFROM a t"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM a t"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT tbl.Id\nFROM a tbl"));
+
+        // Finding 3: valid SQL FROM syntax variants remain detected
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM(SELECT 1) s"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM[Users]"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM @tableVar"));
+
+        var code = """"
+            public class EdgeQueries
+            {
+                public string ProjectionComma() => """
+                    SELECT a, @b
+                    FROM Users
+                    """;
+
+                public string ImplicitSingleLetterAlias() => """
+                    SELECT t.Id
+                    FROM a t
+                    """;
+
+                public string ImplicitReferencedAlias() => """
+                    SELECT tbl.Id
+                    FROM a tbl
+                    """;
+            }
+            """";
+
+        var result = Analyze(code);
+        Assert.Equal(3, result.Breakdown.SqlRepresentativeLines);
+        Assert.True(result.Breakdown.SqlCompressedLines > 0);
+    }
+
+    [Fact]
+    public void ReviewRegressions_FromColonEmailTokensAndProse_NotDetectedAsSql()
+    {
+        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the menu (from:admin)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the menu (from@example.com)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select items (from:admin)\nfor the release."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select items\ncontact from@example.com"));
+        Assert.False(SqlBlockDetector.IsSqlText("Select items\nfrom a list."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the config.json file."));
+        Assert.False(SqlBlockDetector.IsSqlText("select:foo\nfrom Users"));
+        Assert.False(SqlBlockDetector.IsSqlText("select@example.com\nfrom Users"));
+
+        var code = """"
+            public class ProseWithFromTokens
+            {
+                public string WithFromColon(string item) => $"""
+                    Select {item}
+                    from the menu (from:admin).
+                    """;
+
+                public string WithFromEmail(string item) => $"""
+                    Select {item}
+                    from the menu (from@example.com).
+                    """;
+
+                public string OnlyFromColon() => """
+                    Select items (from:admin)
+                    for the release.
+                    """;
+
+                public string OnlyFromEmail() => """
+                    Select items
+                    contact from@example.com
+                    """;
+
+                public string FromAList() => """
+                    Select items
+                    from a list.
+                    """;
+            }
+            """";
+
+        var result = Analyze(code);
+        Assert.Equal(0, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(0, result.Breakdown.SqlCompressedLines);
+    }
 }
