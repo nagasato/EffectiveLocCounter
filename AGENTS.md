@@ -18,3 +18,7 @@ description: EffectiveLocCounter repository build/test workflow and Core Roslyn 
 ## Git & PR Workflow
 - Always branch each issue fix cleanly from `origin/main` (after `git fetch origin`).
 - Do not post GitHub PR comments, reviews, or issue edits unless explicitly requested.
+
+## 記述言語ルール（Language Policy）
+- コミットメッセージおよび GitHub Issue は**日本語**で記述する。
+- PR のタイトル・本文、ドキュメント、コードコメント等のその他の記述も原則として**日本語**を使用する（コード識別子・コマンド・技術用語等は英語のままで可）。
