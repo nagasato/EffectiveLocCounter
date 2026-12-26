@@ -392,4 +392,61 @@ public sealed class DiDetectionTests
         Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);   // _logger
         Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);   // [Inject] _repo
     }
+
+    [Fact]
+    public void CrossIfSameLineMultipleDiFields_MergesTokenExclusionsAcrossBranches()
+    {
+        // 同一行の2つの readonly フィールドが別々の #if FOO / #elif BAR で配線され、#else では配線されないケース
+        var code = """
+            public class MultiBranchService
+            {
+                private readonly IFooService _foo; private readonly IBarService _bar;
+                [Inject] private readonly IFooService _attrFoo; private readonly IBarService _attrBar;
+                private readonly IFooService _wired; private readonly int _unwired;
+
+                public MultiBranchService(IFooService foo, IBarService bar)
+                {
+            #if FOO
+                    _foo = foo;
+                    _attrFoo = foo;
+                    _wired = foo;
+            #elif BAR
+                    _bar = bar;
+                    _attrBar = bar;
+            #else
+                    Console.WriteLine("none");
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // _foo (FOO) + _bar (BAR) の両方がトークン単位マージされ、行全体が DiBoilerplate として除外される
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![2].PrimaryClassification);
+        // [Inject] は ExcludeAttributes = false のため未除外のまま残り、Logic として保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[3].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // _unwired はどのブランチでもDI配線されないため Logic として保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // ExcludeAttributes = true では [Inject] + _attrFoo (FOO) + _attrBar (BAR) の全トークンが除外され DiBoilerplate
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);
+        Assert.True(attrOn.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.Attribute));
+        Assert.True(attrOn.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // 非DIフィールド同居行は依然 Logic 保護
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[4].PrimaryClassification);
+    }
 }

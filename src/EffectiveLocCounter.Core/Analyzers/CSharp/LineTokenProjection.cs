@@ -147,6 +147,21 @@ internal sealed class LineTokenProjection
         }
     }
 
+    public bool MarkSpan(TextSpan span, LineRuleFlags flag, HashSet<int> affectedLines)
+    {
+        if (span.Length == 0) return false;
+        if (_tokenIndex.TryGetValue(span, out var slices))
+        {
+            foreach (var (lineIndex, slice) in slices)
+            {
+                slice.ExcludedFlags |= flag;
+                affectedLines.Add(lineIndex);
+            }
+            return slices.Count > 0;
+        }
+        return false;
+    }
+
     public void MarkTokenOnLine(SyntaxToken token, int lineIndex, LineRuleFlags flag)
     {
         if (token.Span.Length == 0) return;

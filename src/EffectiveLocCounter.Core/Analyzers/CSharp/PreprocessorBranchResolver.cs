@@ -35,8 +35,7 @@ internal static class PreprocessorBranchResolver
         }
 
         var candidateSymbolSets = BuildCandidateSymbolSets(primaryRoot);
-        var mergedDiFieldLines = new HashSet<int>(primaryResult.DiFieldLineIndices);
-        var mergedDiFieldExcludedLines = new HashSet<int>();
+        var mergedDiFieldTokenSpans = new HashSet<TextSpan>();
 
         var passesRun = 0;
         foreach (var symbols in candidateSymbolSets)
@@ -66,31 +65,31 @@ internal static class PreprocessorBranchResolver
                 }
             }
 
-            foreach (var diFieldLine in passResult.DiFieldLineIndices)
+            foreach (var tokenSpan in passResult.DiFieldTokenSpans)
             {
-                mergedDiFieldLines.Add(diFieldLine);
-                if (diFieldLine >= 0 && diFieldLine < lineCount &&
-                    !passResult.DisabledLines[diFieldLine] &&
-                    passResult.Classifications[diFieldLine] is not (LineClassification.Logic or LineClassification.SqlRepresentative))
+                if (!primaryResult.DiFieldTokenSpans.Contains(tokenSpan))
                 {
-                    mergedDiFieldExcludedLines.Add(diFieldLine);
+                    mergedDiFieldTokenSpans.Add(tokenSpan);
                 }
             }
         }
 
-        // M-1: #if 外の readonly フィールドがいずれかのパスで DI 判定されたら OR マージ
-        if (options.ExcludeDiBoilerplate)
+        // M-1: #if 外の readonly フィールドがいずれかのパスで DI 判定されたらトークン単位で OR マージし再分類
+        if (options.ExcludeDiBoilerplate && mergedDiFieldTokenSpans.Count > 0)
         {
-            foreach (var lineIdx in mergedDiFieldLines)
+            var affectedLines = new HashSet<int>();
+            foreach (var span in mergedDiFieldTokenSpans)
             {
-                if (lineIdx >= 0 && lineIdx < lineCount &&
-                    !primaryResult.DiFieldLineIndices.Contains(lineIdx))
+                primaryResult.Projection.MarkSpan(span, LineRuleFlags.DiBoilerplate, affectedLines);
+            }
+
+            foreach (var lineIdx in affectedLines)
+            {
+                if (lineIdx >= 0 && lineIdx < lineCount && !primaryResult.DisabledLines[lineIdx])
                 {
-                    finalMatchedFlags[lineIdx] |= LineRuleFlags.DiBoilerplate;
-                    if (mergedDiFieldExcludedLines.Contains(lineIdx))
-                    {
-                        finalClassifications[lineIdx] = CSharpLineAnalyzer.PickHighestPriorityExclusion(finalMatchedFlags[lineIdx]);
-                    }
+                    var (cls, flags) = CSharpLineAnalyzer.ResolveLineClassification(primaryResult.Projection[lineIdx], options);
+                    finalClassifications[lineIdx] = cls;
+                    finalMatchedFlags[lineIdx] = flags;
                 }
             }
         }

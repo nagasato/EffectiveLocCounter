@@ -56,11 +56,11 @@ internal static class DiBoilerplateDetector
     };
 
     /// <summary>
-    /// DIボイラープレートを検出し、マークした readonly フィールドの行インデックス集合を返す（#if跨ぎパス間ORマージ用）。
+    /// DIボイラープレートを検出し、マークした readonly フィールドの非属性トークンSpan集合を返す（#if跨ぎパス間ORマージ用）。
     /// </summary>
-    public static HashSet<int> Apply(SyntaxNode root, LineTokenProjection projection, AnalysisOptions options)
+    public static HashSet<TextSpan> Apply(SyntaxNode root, LineTokenProjection projection, AnalysisOptions options)
     {
-        var diFieldLineIndices = new HashSet<int>();
+        var diFieldTokenSpans = new HashSet<TextSpan>();
 
         if (options.ExcludeDiBoilerplate)
         {
@@ -76,7 +76,7 @@ internal static class DiBoilerplateDetector
                 // 1. 通常コンストラクタ注入
                 foreach (var ctor in typeDecl.Members.OfType<ConstructorDeclarationSyntax>())
                 {
-                    AnalyzeConstructorInjection(ctor, readonlyFields, projection, options, diFieldLineIndices);
+                    AnalyzeConstructorInjection(ctor, readonlyFields, projection, options, diFieldTokenSpans);
                 }
 
                 // 2. C# 12+ プライマリコンストラクタDI（recordはRecordDeclarationルール側で扱うため除外）
@@ -84,7 +84,7 @@ internal static class DiBoilerplateDetector
                     typeDecl.ParameterList is not null &&
                     typeDecl.ParameterList.Parameters.Count > 0)
                 {
-                    AnalyzePrimaryConstructorInjection(typeDecl, readonlyFields, projection, options, diFieldLineIndices);
+                    AnalyzePrimaryConstructorInjection(typeDecl, readonlyFields, projection, options, diFieldTokenSpans);
                 }
             }
         }
@@ -98,7 +98,7 @@ internal static class DiBoilerplateDetector
             }
         }
 
-        return diFieldLineIndices;
+        return diFieldTokenSpans;
     }
 
     internal static bool IsLikelyDiType(TypeSyntax? typeSyntax, IReadOnlyList<string> suffixes)
@@ -185,7 +185,7 @@ internal static class DiBoilerplateDetector
         Dictionary<string, FieldDeclarationSyntax> readonlyFields,
         LineTokenProjection projection,
         AnalysisOptions options,
-        HashSet<int> diFieldLineIndices)
+        HashSet<TextSpan> diFieldTokenSpans)
     {
         var parameters = ctor.ParameterList.Parameters;
         if (parameters.Count == 0)
@@ -299,7 +299,7 @@ internal static class DiBoilerplateDetector
         foreach (var fieldDecl in wiredFieldDecls)
         {
             projection.MarkNodeExcludingAttributes(fieldDecl, LineRuleFlags.DiBoilerplate);
-            RecordNodeLinesExcludingAttributes(fieldDecl, projection, diFieldLineIndices);
+            RecordNodeTokenSpansExcludingAttributes(fieldDecl, diFieldTokenSpans);
         }
 
         // 4) 全パラメータがDI配線済み かつ 非DIロジック文なし → コンストラクタ全体を除外（閉じ ')' 含む）
@@ -335,7 +335,7 @@ internal static class DiBoilerplateDetector
         Dictionary<string, FieldDeclarationSyntax> readonlyFields,
         LineTokenProjection projection,
         AnalysisOptions options,
-        HashSet<int> diFieldLineIndices)
+        HashSet<TextSpan> diFieldTokenSpans)
     {
         var paramList = typeDecl.ParameterList!;
         var diParamNames = new HashSet<string>(StringComparer.Ordinal);
@@ -377,7 +377,7 @@ internal static class DiBoilerplateDetector
             if (allVarsWireDi)
             {
                 projection.MarkNodeExcludingAttributes(fieldDecl, LineRuleFlags.DiBoilerplate);
-                RecordNodeLinesExcludingAttributes(fieldDecl, projection, diFieldLineIndices);
+                RecordNodeTokenSpansExcludingAttributes(fieldDecl, diFieldTokenSpans);
             }
         }
 
@@ -591,19 +591,16 @@ internal static class DiBoilerplateDetector
         return false;
     }
 
-    private static void RecordNodeLinesExcludingAttributes(SyntaxNode node, LineTokenProjection projection, HashSet<int> target)
+    private static void RecordNodeTokenSpansExcludingAttributes(SyntaxNode node, HashSet<TextSpan> target)
     {
         if (node is AttributeListSyntax) return;
         foreach (var token in node.DescendantTokens(
             descendIntoChildren: static child => child is not AttributeListSyntax,
             descendIntoTrivia: false))
         {
-            if (token.Span.Length == 0) continue;
-            var start = projection.GetStartLineIndex(token);
-            var end = projection.GetEndLineIndex(token);
-            for (var l = start; l <= end; l++)
+            if (token.Span.Length > 0)
             {
-                target.Add(l);
+                target.Add(token.Span);
             }
         }
     }
