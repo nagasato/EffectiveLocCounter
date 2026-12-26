@@ -483,4 +483,251 @@ public sealed class SqlDetectionTests
         Assert.Equal(0, result.Breakdown.SqlRepresentativeLines);
         Assert.Equal(0, result.Breakdown.SqlCompressedLines);
     }
+
+    [Fact]
+    public void PlusConcatenationSql_MethodCallWithSimpleArg_ProtectedAsLogic()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(string tenant)
+                {
+                    var sql = "SELECT Id, Name " +
+                              "FROM " + ResolveTable(tenant) + " " +
+                              "WHERE Active = 1";
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(1, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // var sql = "SELECT Id, Name " +
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);             // "FROM " + ResolveTable(tenant) + " " +
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);     // "WHERE Active = 1";
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_ZeroArgChainedTernaryArithmeticAndIndexer_ProtectedAsLogic()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(bool isAdmin, int a, int b, string[] tables)
+                {
+                    var sql = "SELECT Id, Name " +
+                              "FROM " + GetTable() + " " +
+                              "JOIN " + _repo.GetJoinTable() + " " +
+                              "JOIN " + (isAdmin ? "AdminRoles" : "UserRoles") + " " +
+                              "WHERE Count = " + (a + b) + " " +
+                              "AND Alias = " + tables[0] + " " +
+                              "AND Schema = " + GetConfig().SchemaName + " " +
+                              "ORDER BY Id";
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(1, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // SELECT
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);             // GetTable()
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);             // _repo.GetJoinTable()
+        Assert.Equal(LineClassification.Logic, result.LineDetails[7].PrimaryClassification);             // ternary
+        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);             // (a + b)
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);             // tables[0]
+        Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);            // GetConfig().SchemaName
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[11].PrimaryClassification);    // ORDER BY Id
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_MultiLineComplexExpressions_AllLogicLinesProtected()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(string tenant, bool isAdmin)
+                {
+                    var sql = "SELECT Id, Name " +
+                              "FROM " + ResolveTable(
+                                  tenant,
+                                  "default") + " " +
+                              "WHERE Role = " + (isAdmin
+                                  ? "Admin"
+                                  : "User") + " " +
+                              "ORDER BY Id";
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(1, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // SELECT
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);             // ResolveTable(
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);             // tenant,
+        Assert.Equal(LineClassification.Logic, result.LineDetails[7].PrimaryClassification);             // "default")
+        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);             // (isAdmin
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);             // ? "Admin"
+        Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);            // : "User")
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[11].PrimaryClassification);    // ORDER BY Id
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_ComplexExpressionOnFirstAndLastLine_ClassifiedProperly()
+    {
+        var code = """
+            public class Repo
+            {
+                public string FirstLineComplex(string tenant)
+                {
+                    var sql = "SELECT " + ResolveColumns(tenant) + " " +
+                              "FROM Users " +
+                              "WHERE Active = 1";
+                    return sql;
+                }
+
+                public string LastLineComplex(string tenant)
+                {
+                    var sql = "SELECT Id, Name " +
+                              "FROM Users " +
+                              "WHERE Tenant = " + ResolveTenant(tenant);
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        // FirstLineComplex: 1行目は SqlRepresentative（実効行1としてカウント）、2・3行目は SqlCompressed
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);
+
+        // LastLineComplex: 1行目は SqlRepresentative、2行目は SqlCompressed、最終行は Logic として保護
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[12].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[13].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[14].PrimaryClassification);
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_WithInterpolatedStringOperands_ProtectsComplexAndCompressesSimple()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(int id, string tenant)
+                {
+                    var sql = "SELECT Id, Name " +
+                              $"FROM {ResolveTable(tenant)} " +
+                              $"WHERE Id = {id}";
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(1, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // SELECT
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);             // $"FROM {ResolveTable(tenant)} "
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);     // $"WHERE Id = {id}";
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_ParenthesizedAddExpressions_HandledWithoutDuplicateRepresentative()
+    {
+        var code = """
+            public class Repo
+            {
+                public string OuterParen(string tenant)
+                {
+                    var sql = ("SELECT Id, Name " +
+                               "FROM " + ResolveTable(tenant) + " " +
+                               "WHERE Active = 1");
+                    return sql;
+                }
+
+                public string NestedParenUnion()
+                {
+                    var sql = "SELECT Id, Name " +
+                              ("FROM Users " +
+                               "UNION ALL " +
+                               "SELECT Id, Name " +
+                               "FROM ArchivedUsers");
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        // OuterParen
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);
+
+        // NestedParenUnion: 内側の括弧付き AddExpression が重複して SqlRepresentative にならないこと
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[12].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[13].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[14].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[15].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[16].PrimaryClassification);
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_SimpleVariablesMembersAndLiterals_StillCompressed()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(string tableName, dynamic config)
+                {
+                    var sql = "SELECT Id, Name " +
+                              "FROM " + tableName + " " +
+                              "WHERE Schema = " + this.Schema + " " +
+                              "AND Tenant = " + config.Tenant.Name + " " +
+                              "AND Active = " + 1 + " " +
+                              "AND Flag = " + true;
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(5, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification);
+        for (var i = 5; i <= 9; i++)
+        {
+            Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[i].PrimaryClassification);
+        }
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_UpdateWithDynamicTable_DetectedAndProtectsMethodCall()
+    {
+        var code = """
+            public class Repo
+            {
+                public string BuildUpdate(string tenant)
+                {
+                    var sql = "UPDATE " +
+                              ResolveTable(tenant) + " " +
+                              "SET Active = 0 " +
+                              "WHERE Id = @id";
+                    return sql;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(2, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // "UPDATE " +
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);             // ResolveTable(tenant) + " " +
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);     // "SET Active = 0 " +
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[7].PrimaryClassification);     // "WHERE Id = @id";
+    }
 }

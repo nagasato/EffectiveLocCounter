@@ -67,6 +67,7 @@ internal static class SqlBlockDetector
         // 1. '+' 演算子による複数行文字列連結（最上位 AddExpression から判定）
         foreach (var binary in root.DescendantNodes().OfType<BinaryExpressionSyntax>())
         {
+            if (handledNodes.Contains(binary)) continue;
             if (!binary.IsKind(SyntaxKind.AddExpression)) continue;
             if (binary.Parent is BinaryExpressionSyntax parentBin && parentBin.IsKind(SyntaxKind.AddExpression)) continue;
 
@@ -84,6 +85,10 @@ internal static class SqlBlockDetector
                 {
                     stringPartCount++;
                     sb.Append(text).Append(' ');
+                }
+                else
+                {
+                    sb.Append(" __expr__ ");
                 }
             }
 
@@ -474,20 +479,34 @@ internal static class SqlBlockDetector
 
     /// <summary>
     /// SQL式またはSQL文に属するトークンを収集する。
-    /// 補間文字列内の単純参照（{id}, {a.b}）はSQL所有とし、メソッド呼び出しや三項演算子等の複雑補間式は所有外（Logic保護）とする。
+    /// 補間文字列内の単純参照（{id}, {a.b}）や '+' 連結内のリテラル・単純参照はSQL所有とし、
+    /// メソッド呼び出しや三項演算子等の複雑式は所有外（Logic保護）とする。
     /// </summary>
     private static HashSet<TextSpan> CollectSqlOwnedTokens(SyntaxNode node)
     {
         var owned = new HashSet<TextSpan>();
-        var complexInterpolations = new HashSet<TextSpan>();
+        var complexTokens = new HashSet<TextSpan>();
 
         foreach (var interp in node.DescendantNodesAndSelf().OfType<InterpolationSyntax>())
         {
             if (!IsSimpleInterpolationExpression(interp.Expression))
             {
-                foreach (var t in interp.Expression.DescendantTokens(descendIntoTrivia: false))
+                AddDescendantTokenSpans(interp.Expression, complexTokens);
+            }
+        }
+
+        // '+' 連結内の複雑オペランド（メソッド呼び出し・三項演算子・計算式等）を保護
+        if (node is BinaryExpressionSyntax addBinary && addBinary.IsKind(SyntaxKind.AddExpression))
+        {
+            var parts = new List<ExpressionSyntax>();
+            FlattenAddExpression(addBinary, parts);
+            foreach (var part in parts)
+            {
+                if (part is not LiteralExpressionSyntax &&
+                    part is not InterpolatedStringExpressionSyntax &&
+                    !IsSimpleInterpolationExpression(part))
                 {
-                    complexInterpolations.Add(t.Span);
+                    AddDescendantTokenSpans(part, complexTokens);
                 }
             }
         }
@@ -501,17 +520,14 @@ internal static class SqlBlockDetector
                     arg.Expression is not InterpolatedStringExpressionSyntax &&
                     !IsSimpleInterpolationExpression(arg.Expression))
                 {
-                    foreach (var t in arg.Expression.DescendantTokens(descendIntoTrivia: false))
-                    {
-                        complexInterpolations.Add(t.Span);
-                    }
+                    AddDescendantTokenSpans(arg.Expression, complexTokens);
                 }
             }
         }
 
         foreach (var token in node.DescendantTokens(descendIntoTrivia: false))
         {
-            if (token.Span.Length == 0 || complexInterpolations.Contains(token.Span))
+            if (token.Span.Length == 0 || complexTokens.Contains(token.Span))
             {
                 continue;
             }
@@ -519,6 +535,14 @@ internal static class SqlBlockDetector
         }
 
         return owned;
+    }
+
+    private static void AddDescendantTokenSpans(SyntaxNode node, HashSet<TextSpan> target)
+    {
+        foreach (var t in node.DescendantTokens(descendIntoTrivia: false))
+        {
+            target.Add(t.Span);
+        }
     }
 
     private static bool IsSimpleInterpolationExpression(ExpressionSyntax expr) => expr switch
@@ -537,7 +561,7 @@ internal static class SqlBlockDetector
             FlattenAddExpression(bin.Left, output);
             FlattenAddExpression(bin.Right, output);
         }
-        else if (expr is ParenthesizedExpressionSyntax paren)
+        else if (expr is ParenthesizedExpressionSyntax paren && ContainsStaticStringPart(paren.Expression))
         {
             FlattenAddExpression(paren.Expression, output);
         }
@@ -545,6 +569,27 @@ internal static class SqlBlockDetector
         {
             output.Add(expr);
         }
+    }
+
+    /// <summary>
+    /// 式が文字列リテラル・補間文字列・静的文字列を含む '+' 連結式であるかを判定する。
+    /// `(a + b)` のような非文字列の加算式を単純識別子へ分解してしまうことを防ぐ。
+    /// </summary>
+    private static bool ContainsStaticStringPart(ExpressionSyntax expr)
+    {
+        while (expr is ParenthesizedExpressionSyntax inner)
+        {
+            expr = inner.Expression;
+        }
+
+        return expr switch
+        {
+            LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.StringLiteralExpression) => true,
+            InterpolatedStringExpressionSyntax => true,
+            BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.AddExpression)
+                => ContainsStaticStringPart(bin.Left) || ContainsStaticStringPart(bin.Right),
+            _ => false
+        };
     }
 
     private static bool TryExtractStaticStringText(ExpressionSyntax expr, out string text)
@@ -583,8 +628,12 @@ internal static class SqlBlockDetector
                         concat.Append(sub).Append(' ');
                         anyString = true;
                     }
+                    else
+                    {
+                        concat.Append(" __expr__ ");
+                    }
                 }
-                text = concat.ToString();
+                text = anyString ? concat.ToString() : string.Empty;
                 return anyString;
 
             default:
