@@ -36,6 +36,7 @@ internal static class PreprocessorBranchResolver
 
         var candidateSymbolSets = BuildCandidateSymbolSets(primaryRoot);
         var mergedDiFieldLines = new HashSet<int>(primaryResult.DiFieldLineIndices);
+        var mergedDiFieldExcludedLines = new HashSet<int>();
 
         var passesRun = 0;
         foreach (var symbols in candidateSymbolSets)
@@ -68,6 +69,12 @@ internal static class PreprocessorBranchResolver
             foreach (var diFieldLine in passResult.DiFieldLineIndices)
             {
                 mergedDiFieldLines.Add(diFieldLine);
+                if (diFieldLine >= 0 && diFieldLine < lineCount &&
+                    !passResult.DisabledLines[diFieldLine] &&
+                    passResult.Classifications[diFieldLine] is not (LineClassification.Logic or LineClassification.SqlRepresentative))
+                {
+                    mergedDiFieldExcludedLines.Add(diFieldLine);
+                }
             }
         }
 
@@ -80,7 +87,10 @@ internal static class PreprocessorBranchResolver
                     !primaryResult.DiFieldLineIndices.Contains(lineIdx))
                 {
                     finalMatchedFlags[lineIdx] |= LineRuleFlags.DiBoilerplate;
-                    finalClassifications[lineIdx] = CSharpLineAnalyzer.PickHighestPriorityExclusion(finalMatchedFlags[lineIdx]);
+                    if (mergedDiFieldExcludedLines.Contains(lineIdx))
+                    {
+                        finalClassifications[lineIdx] = CSharpLineAnalyzer.PickHighestPriorityExclusion(finalMatchedFlags[lineIdx]);
+                    }
                 }
             }
         }

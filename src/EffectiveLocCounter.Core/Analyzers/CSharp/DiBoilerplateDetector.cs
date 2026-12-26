@@ -298,15 +298,15 @@ internal static class DiBoilerplateDetector
         // 3) 対応する readonly フィールド宣言をマーク
         foreach (var fieldDecl in wiredFieldDecls)
         {
-            projection.MarkNode(fieldDecl, LineRuleFlags.DiBoilerplate);
-            RecordNodeLines(fieldDecl, projection, diFieldLineIndices);
+            projection.MarkNodeExcludingAttributes(fieldDecl, LineRuleFlags.DiBoilerplate);
+            RecordNodeLinesExcludingAttributes(fieldDecl, projection, diFieldLineIndices);
         }
 
         // 4) 全パラメータがDI配線済み かつ 非DIロジック文なし → コンストラクタ全体を除外（閉じ ')' 含む）
         if (wiredParamNames.Count == parameters.Count && !hasNonDiBodyStatements &&
             (ctor.Initializer is null || initializerIsDiWiring))
         {
-            projection.MarkNode(ctor, LineRuleFlags.DiBoilerplate);
+            projection.MarkNodeExcludingAttributes(ctor, LineRuleFlags.DiBoilerplate);
             return;
         }
 
@@ -315,18 +315,18 @@ internal static class DiBoilerplateDetector
         {
             if (eligibleParams.TryGetValue(pName, out var paramSyntax))
             {
-                projection.MarkNode(paramSyntax, LineRuleFlags.DiBoilerplate);
+                projection.MarkNodeExcludingAttributes(paramSyntax, LineRuleFlags.DiBoilerplate);
             }
         }
 
         if (initializerIsDiWiring && ctor.Initializer is not null)
         {
-            projection.MarkNode(ctor.Initializer, LineRuleFlags.DiBoilerplate);
+            projection.MarkNodeExcludingAttributes(ctor.Initializer, LineRuleFlags.DiBoilerplate);
         }
 
         foreach (var stmt in diStatements)
         {
-            projection.MarkNode(stmt, LineRuleFlags.DiBoilerplate);
+            projection.MarkNodeExcludingAttributes(stmt, LineRuleFlags.DiBoilerplate);
         }
     }
 
@@ -357,13 +357,13 @@ internal static class DiBoilerplateDetector
 
         foreach (var param in diParams)
         {
-            projection.MarkNode(param, LineRuleFlags.DiBoilerplate);
+            projection.MarkNodeExcludingAttributes(param, LineRuleFlags.DiBoilerplate);
         }
 
-        // 全パラメータがDI対象なら ParameterList の '(', ',', ')' もマーク
+        // 全パラメータがDI対象なら ParameterList の '(', ',', ')' もマーク（属性は除外しない）
         if (diParams.Count == paramList.Parameters.Count)
         {
-            projection.MarkNode(paramList, LineRuleFlags.DiBoilerplate);
+            projection.MarkNodeExcludingAttributes(paramList, LineRuleFlags.DiBoilerplate);
         }
 
         // プライマリコンストラクタ引数を初期値とする readonly フィールドも除外
@@ -376,8 +376,8 @@ internal static class DiBoilerplateDetector
 
             if (allVarsWireDi)
             {
-                projection.MarkNode(fieldDecl, LineRuleFlags.DiBoilerplate);
-                RecordNodeLines(fieldDecl, projection, diFieldLineIndices);
+                projection.MarkNodeExcludingAttributes(fieldDecl, LineRuleFlags.DiBoilerplate);
+                RecordNodeLinesExcludingAttributes(fieldDecl, projection, diFieldLineIndices);
             }
         }
 
@@ -391,7 +391,7 @@ internal static class DiBoilerplateDetector
                     baseType.ArgumentList.Arguments.All(a =>
                         a.Expression is IdentifierNameSyntax id && diParamNames.Contains(id.Identifier.Text)))
                 {
-                    projection.MarkNode(baseType, LineRuleFlags.DiBoilerplate);
+                    projection.MarkNodeExcludingAttributes(baseType, LineRuleFlags.DiBoilerplate);
                     markedBaseCount++;
                 }
             }
@@ -451,7 +451,9 @@ internal static class DiBoilerplateDetector
             }
         }
 
-        foreach (var token in exprStmt.DescendantTokens(descendIntoTrivia: false))
+        foreach (var token in exprStmt.DescendantTokens(
+            descendIntoChildren: static child => child is not AttributeListSyntax,
+            descendIntoTrivia: false))
         {
             if (token.Span.Length > 0 && !protectedTokens.Contains(token.Span))
             {
@@ -589,13 +591,20 @@ internal static class DiBoilerplateDetector
         return false;
     }
 
-    private static void RecordNodeLines(SyntaxNode node, LineTokenProjection projection, HashSet<int> target)
+    private static void RecordNodeLinesExcludingAttributes(SyntaxNode node, LineTokenProjection projection, HashSet<int> target)
     {
-        var start = projection.GetStartLineIndex(node);
-        var end = projection.GetEndLineIndex(node);
-        for (var l = start; l <= end; l++)
+        if (node is AttributeListSyntax) return;
+        foreach (var token in node.DescendantTokens(
+            descendIntoChildren: static child => child is not AttributeListSyntax,
+            descendIntoTrivia: false))
         {
-            target.Add(l);
+            if (token.Span.Length == 0) continue;
+            var start = projection.GetStartLineIndex(token);
+            var end = projection.GetEndLineIndex(token);
+            for (var l = start; l <= end; l++)
+            {
+                target.Add(l);
+            }
         }
     }
 }

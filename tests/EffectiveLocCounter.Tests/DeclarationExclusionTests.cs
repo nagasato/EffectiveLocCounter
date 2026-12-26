@@ -142,4 +142,216 @@ public sealed class DeclarationExclusionTests
         Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);
         Assert.Equal(2, result.EffectiveLines);
     }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnPropertiesAndFields()
+    {
+        var code = """
+            public class User
+            {
+                [Required]
+                public int Id { get; set; }
+                [Required] public string Name { get; init; } = "";
+                public int Count { [Obsolete] get; set; }
+                [SerializeField]
+                private int _count = 0;
+                [NonSerialized] private readonly string _tag = "a";
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![2].PrimaryClassification);           // [Required]
+        Assert.Equal(LineClassification.AutoProperty, attrOff.LineDetails[3].PrimaryClassification);     // Id
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);            // [Required] Name
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);            // Count { [Obsolete] get; set; }
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[6].PrimaryClassification);            // [SerializeField]
+        Assert.Equal(LineClassification.FieldOrConstant, attrOff.LineDetails[7].PrimaryClassification);  // _count
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[8].PrimaryClassification);            // [NonSerialized] _tag
+        Assert.Equal(6, attrOff.EffectiveLines);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.AutoProperty, attrOn.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.FieldOrConstant, attrOn.LineDetails[7].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[8].PrimaryClassification);
+        Assert.Equal(1, attrOn.EffectiveLines); // class User のみ
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnEnumAndEnumMembers()
+    {
+        var code = """
+            [Flags]
+            public enum OrderStatus
+            {
+                [Description("Pending")]
+                Pending = 0,
+                [Description("Completed")] Completed = 1
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![0].PrimaryClassification);           // [Flags]
+        Assert.Equal(LineClassification.EnumDeclaration, attrOff.LineDetails[1].PrimaryClassification);  // public enum OrderStatus
+        Assert.Equal(LineClassification.EnumDeclaration, attrOff.LineDetails[2].PrimaryClassification);  // {
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[3].PrimaryClassification);            // [Description("Pending")]
+        Assert.Equal(LineClassification.EnumDeclaration, attrOff.LineDetails[4].PrimaryClassification);  // Pending = 0,
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);            // [Description("Completed")] Completed = 1
+        Assert.Equal(LineClassification.EnumDeclaration, attrOff.LineDetails[6].PrimaryClassification);  // }
+        Assert.Equal(3, attrOff.EffectiveLines);
+        Assert.Equal(4, attrOff.Breakdown.EnumDeclarationLines);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(0, attrOn.EffectiveLines);
+        Assert.Equal(3, attrOn.Breakdown.AttributeLines);
+        Assert.Equal(4, attrOn.Breakdown.EnumDeclarationLines);
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnInterfaceAndMembers()
+    {
+        var code = """
+            [ServiceContract]
+            public interface IOrderService<[NotNull] T>
+            {
+                [OperationContract]
+                Task ProcessAsync(int id);
+                [Obsolete] int Count { get; }
+                void Save([NotNull] T item);
+                [Obsolete]
+                string Format(int id)
+                {
+                    return $"ORD-{id}";
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![0].PrimaryClassification);                // [ServiceContract]
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[1].PrimaryClassification);                 // interface header with [NotNull] T
+        Assert.Equal(LineClassification.InterfaceDeclaration, attrOff.LineDetails[2].PrimaryClassification);  // {
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[3].PrimaryClassification);                 // [OperationContract]
+        Assert.Equal(LineClassification.InterfaceDeclaration, attrOff.LineDetails[4].PrimaryClassification);  // Task ProcessAsync(int id);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);                 // [Obsolete] int Count { get; }
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[6].PrimaryClassification);                 // void Save([NotNull] T item);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[7].PrimaryClassification);                 // [Obsolete]
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[8].PrimaryClassification);                 // string Format(int id)
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[10].PrimaryClassification);                // return ...
+        Assert.Equal(LineClassification.InterfaceDeclaration, attrOff.LineDetails[12].PrimaryClassification); // }
+        Assert.Equal(8, attrOff.EffectiveLines);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![0].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[1].PrimaryClassification);
+        Assert.Equal(LineClassification.InterfaceDeclaration, attrOn.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[7].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[8].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[10].PrimaryClassification);
+        Assert.Equal(2, attrOn.EffectiveLines); // デフォルト実装 Format + return のみ
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnSimpleRecordAndParameters()
+    {
+        var code = """
+            [Serializable]
+            public record OrderDto(
+                [property: JsonPropertyName("id")]
+                int Id,
+                [property: JsonPropertyName("name")] string Name);
+
+            public readonly record struct Point(int X, int Y);
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![0].PrimaryClassification);             // [Serializable]
+        Assert.Equal(LineClassification.RecordDeclaration, attrOff.LineDetails[1].PrimaryClassification);  // public record OrderDto(
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[2].PrimaryClassification);              // [property: JsonPropertyName("id")]
+        Assert.Equal(LineClassification.RecordDeclaration, attrOff.LineDetails[3].PrimaryClassification);  // int Id,
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);              // [property: ...] string Name);
+        Assert.Equal(LineClassification.RecordDeclaration, attrOff.LineDetails[6].PrimaryClassification);  // readonly record struct Point
+        Assert.Equal(3, attrOff.EffectiveLines);
+        Assert.Equal(3, attrOff.Breakdown.RecordDeclarationLines);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(0, attrOn.EffectiveLines);
+        Assert.Equal(3, attrOn.Breakdown.AttributeLines);
+        Assert.Equal(3, attrOn.Breakdown.RecordDeclarationLines);
+    }
+
+    [Fact]
+    public void SimpleRecordBodyMembers_RespectAutoPropertyAndFieldExclusionOptions()
+    {
+        var code = """
+            public record OrderDto(int Id, string Name)
+            {
+                public string? Memo { get; init; }
+                public const int Version = 1;
+            }
+
+            public record SingleLineDto(int Id) { public string? Memo { get; init; } }
+            """;
+
+        // すべてON: 従来どおり単純record全体が除外される
+        var allOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeSimpleRecords = true,
+            ExcludeAutoProperties = true,
+            ExcludeFieldsAndConstants = true
+        });
+        Assert.Equal(0, allOn.EffectiveLines);
+        Assert.Equal(LineClassification.RecordDeclaration, allOn.LineDetails![0].PrimaryClassification);
+        Assert.Equal(LineClassification.RecordDeclaration, allOn.LineDetails[1].PrimaryClassification);
+        Assert.Equal(LineClassification.AutoProperty, allOn.LineDetails[2].PrimaryClassification);
+        Assert.Equal(LineClassification.FieldOrConstant, allOn.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.RecordDeclaration, allOn.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.RecordDeclaration, allOn.LineDetails[6].PrimaryClassification);
+
+        // ExcludeAutoProperties = false: record本体内の自動プロパティは道連れ除外されず Logic となる
+        var autoPropOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeSimpleRecords = true,
+            ExcludeAutoProperties = false,
+            ExcludeFieldsAndConstants = true
+        });
+        Assert.Equal(LineClassification.RecordDeclaration, autoPropOff.LineDetails![0].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, autoPropOff.LineDetails[2].PrimaryClassification);
+        Assert.Equal(LineClassification.FieldOrConstant, autoPropOff.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, autoPropOff.LineDetails[6].PrimaryClassification);
+        Assert.Equal(2, autoPropOff.EffectiveLines);
+
+        // ExcludeFieldsAndConstants = false: record本体内の定数・単純フィールドは道連れ除外されず Logic となる
+        var fieldOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeSimpleRecords = true,
+            ExcludeAutoProperties = true,
+            ExcludeFieldsAndConstants = false
+        });
+        Assert.Equal(LineClassification.RecordDeclaration, fieldOff.LineDetails![0].PrimaryClassification);
+        Assert.Equal(LineClassification.AutoProperty, fieldOff.LineDetails[2].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, fieldOff.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.RecordDeclaration, fieldOff.LineDetails[6].PrimaryClassification);
+        Assert.Equal(1, fieldOff.EffectiveLines);
+
+        // 両方OFF: 本体の自動プロパティ・定数と1行recordが Logic となる
+        var bothOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeSimpleRecords = true,
+            ExcludeAutoProperties = false,
+            ExcludeFieldsAndConstants = false
+        });
+        Assert.Equal(LineClassification.Logic, bothOff.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, bothOff.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, bothOff.LineDetails[6].PrimaryClassification);
+        Assert.Equal(3, bothOff.EffectiveLines);
+    }
 }

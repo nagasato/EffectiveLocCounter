@@ -1,6 +1,7 @@
 using EffectiveLocCounter.Core.Models;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace EffectiveLocCounter.Core.Analyzers.CSharp;
@@ -165,6 +166,21 @@ internal sealed class LineTokenProjection
     {
         if (node is null) return;
         foreach (var token in node.DescendantTokens(descendIntoTrivia: false))
+        {
+            MarkToken(token, flag);
+        }
+    }
+
+    /// <summary>
+    /// 指定ノード配下のトークンをマークするが、AttributeListSyntax 配下（属性トークン）はスキップする。
+    /// 属性トークンの除外可否は options.ExcludeAttributes のみで独立制御する。
+    /// </summary>
+    public void MarkNodeExcludingAttributes(SyntaxNode? node, LineRuleFlags flag)
+    {
+        if (node is null or AttributeListSyntax) return;
+        foreach (var token in node.DescendantTokens(
+            descendIntoChildren: static child => child is not AttributeListSyntax,
+            descendIntoTrivia: false))
         {
             MarkToken(token, flag);
         }
