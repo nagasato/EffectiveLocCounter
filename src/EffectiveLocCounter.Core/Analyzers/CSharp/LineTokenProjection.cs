@@ -147,17 +147,39 @@ internal sealed class LineTokenProjection
         }
     }
 
-    public bool MarkSpan(TextSpan span, LineRuleFlags flag, HashSet<int> affectedLines)
+    /// <summary>
+    /// 指定 TextSpan に一致するトークンをマークするが、対象射影側で AttributeListSyntax 配下に属するトークンはスキップする。
+    /// </summary>
+    public bool MarkSpanExcludingAttributes(TextSpan span, LineRuleFlags flag, HashSet<int> affectedLines)
     {
         if (span.Length == 0) return false;
         if (_tokenIndex.TryGetValue(span, out var slices))
         {
+            var marked = false;
             foreach (var (lineIndex, slice) in slices)
             {
+                if (IsInsideAttributeList(slice.Token))
+                {
+                    continue;
+                }
+
                 slice.ExcludedFlags |= flag;
                 affectedLines.Add(lineIndex);
+                marked = true;
             }
-            return slices.Count > 0;
+            return marked;
+        }
+        return false;
+    }
+
+    private static bool IsInsideAttributeList(SyntaxToken token)
+    {
+        for (var node = token.Parent; node is not null; node = node.Parent)
+        {
+            if (node is AttributeListSyntax)
+            {
+                return true;
+            }
         }
         return false;
     }

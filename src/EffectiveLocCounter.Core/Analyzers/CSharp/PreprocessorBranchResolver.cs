@@ -100,7 +100,7 @@ internal static class PreprocessorBranchResolver
                 affectedLines.Clear();
                 foreach (var span in mergedDiFieldTokenSpans)
                 {
-                    projection.MarkSpan(span, LineRuleFlags.DiBoilerplate, affectedLines);
+                    projection.MarkSpanExcludingAttributes(span, LineRuleFlags.DiBoilerplate, affectedLines);
                 }
 
                 foreach (var lineIdx in affectedLines)

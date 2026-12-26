@@ -504,4 +504,57 @@ public sealed class DiDetectionTests
         Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
         Assert.Equal(LineClassification.Logic, attrOn.LineDetails[5].PrimaryClassification);
     }
+
+    [Fact]
+    public void CrossIfSharedSpanBetweenFieldAndAttribute_DoesNotExcludeDestinationAttribute()
+    {
+        // #if/#else により同一位置のトークン "Inject" が一方のパスではDI配線された readonly フィールド名、
+        // もう一方のパスでは属性名 [Inject] として解釈されるケース
+        var code = """
+            public class SharedTokenService
+            {
+            #if AS_FIELD
+                private readonly IOrderRepository
+            #else
+                [
+            #endif
+                Inject
+            #if AS_FIELD
+                ;
+            #else
+                ]
+                public void Run() { }
+            #endif
+
+                public SharedTokenService(IOrderRepository repo)
+                {
+            #if AS_FIELD
+                    Inject = repo;
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // プライマリ射影では AttributeListSyntax 配下のため、DIマージで道連れ除外されず Logic を維持
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![7].PrimaryClassification);
+        Assert.False(attrOff.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[18].PrimaryClassification);
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // ExcludeAttributes = true では属性として除外され、DiBoilerplate には誤分類されない
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![7].PrimaryClassification);
+        Assert.False(attrOn.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+    }
 }
