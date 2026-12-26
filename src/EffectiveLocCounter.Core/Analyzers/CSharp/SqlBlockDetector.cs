@@ -26,12 +26,12 @@ internal static class SqlBlockDetector
         @"|\b(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|INDEX|PROCEDURE|PROC|FUNCTION|TRIGGER)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static readonly Regex SelectWordRegex = new(@"\bSELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex FromWordRegex = new(@"\bFROM\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex LeadingSelectRegex = new(@"^[\s(]*SELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex SelectWordRegex = new(@"(?<![@:])\bSELECT\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex FromWordRegex = new(@"(?<![@:])\bFROM\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex LeadingSelectRegex = new(@"^[\s(]*SELECT\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b(?!\.\w|\.\s*__expr__|\s*,|\s+AS\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    // M-3: 単独の \bAS\b を除外し、英語メッセージ誤検知を防ぐSQL固有シグナル
+    // M-3: 単独の \bAS\b や緩い [@:]\w+（メール・URI・メンション等）を除外し、英語メッセージ誤検知を防ぐSQL固有シグナル
     private static readonly Regex SqlAuxSignalRegex = new(
         @"\bWHERE\b" +
         @"|\b(?:INNER|LEFT|RIGHT|FULL|CROSS)\s+JOIN\b" +
@@ -45,7 +45,9 @@ internal static class SqlBlockDetector
         @"|\bOFFSET\s+\d" +
         @"|\bFETCH\s+NEXT\b" +
         @"|\bSELECT\s+\*" +
-        @"|[@:]\w+",
+        @"|\bDECLARE\s+@\w+" +
+        @"|\bSET\s+@\w+\s*=" +
+        @"|\bIF\s+@\w+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly HashSet<string> AppendMethodNames = new(StringComparer.Ordinal)
@@ -563,7 +565,7 @@ internal static class SqlBlockDetector
                     }
                     else
                     {
-                        sb.Append(" @p ");
+                        sb.Append(" __expr__ ");
                     }
                 }
                 text = sb.ToString();
