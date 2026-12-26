@@ -449,4 +449,59 @@ public sealed class DiDetectionTests
         // 非DIフィールド同居行は依然 Logic 保護
         Assert.Equal(LineClassification.Logic, attrOn.LineDetails[4].PrimaryClassification);
     }
+
+    [Fact]
+    public void NestedIfBranchDiFields_MergesTokenExclusionsIntoSecondaryResolvingProjection()
+    {
+        // #if A 内で宣言された readonly フィールドが {A} パスで先に Logic 解決され、
+        // 後続の {A, B} パス（ネストした #if B）で DI 配線が検出されるケース
+        var code = """
+            public class NestedBranchService
+            {
+            #if A
+                private readonly IFooService _foo;
+                [Inject] private readonly IBarService _bar;
+                private readonly IBazService _baz; private readonly int _unwired;
+            #endif
+
+                public NestedBranchService(IFooService foo, IBarService bar, IBazService baz)
+                {
+            #if A
+            #if B
+                    _foo = foo;
+                    _bar = bar;
+                    _baz = baz;
+            #endif
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // {A} で解決された #if A 内フィールドが {A, B} の DI 判定をマージして DiBoilerplate に再分類される
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![3].PrimaryClassification);
+        // inline [Inject] は ExcludeAttributes = false のため Logic のまま保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // 同一行に非DIフィールド _unwired が同居するため Logic 保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[5].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.Attribute));
+        Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[5].PrimaryClassification);
+    }
 }
