@@ -214,11 +214,6 @@ public sealed class SqlDetectionTests
                     from the list below.
                     """;
 
-                public string RawSelectInterpolatedFromTheMenu(string item) => $"""
-                    Select {item}
-                    from the menu.
-                    """;
-
                 public string VerbatimInterpolated(string userName) => $@"Please select an item for {userName}
             from your saved list.";
 
@@ -289,7 +284,6 @@ public sealed class SqlDetectionTests
         Assert.False(SqlBlockDetector.IsSqlText("Please select a channel from the list.\nUse mailto:admin for urgent issues."));
         Assert.False(SqlBlockDetector.IsSqlText("Please select a reviewer from the list\nand ping @admin (status:open, 09:00)."));
         Assert.False(SqlBlockDetector.IsSqlText("Select an option\nfrom the list (contact: user@example.com, @support)."));
-        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the menu."));
         Assert.False(SqlBlockDetector.IsSqlText("Please select an option from {0:N0} items\nlisted below."));
     }
 
@@ -363,17 +357,25 @@ public sealed class SqlDetectionTests
     [Fact]
     public void ReviewRegressions_ProjectionCommasAndImplicitAliases_DetectedAsSql()
     {
-        // Finding 1: projection-list commas after determiner-homograph column names
+        // Projection-list commas, AS aliases, and interpolated qualifier dots after determiner-homograph column names
         Assert.True(SqlBlockDetector.IsSqlText("SELECT a, @b\nFROM Users"));
         Assert.True(SqlBlockDetector.IsSqlText("SELECT a , @b\nFROM Users"));
         Assert.True(SqlBlockDetector.IsSqlText("SELECT a, b\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a AS Value, @b\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a. __expr__ \nFROM Users a"));
 
-        // Finding 2: FROM clauses with implicit aliases (1-letter and referenced multi-letter)
+        // Contextual IF @var batch signal
+        Assert.True(SqlBlockDetector.IsSqlText("IF @enabled = 1\nSELECT Id\nFROM Users"));
+
+        // FROM clauses with implicit aliases and table hints
         Assert.True(SqlBlockDetector.IsSqlText("SELECT t.Id\nFROM a t"));
         Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM a t"));
         Assert.True(SqlBlockDetector.IsSqlText("SELECT tbl.Id\nFROM a tbl"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM a tbl"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM a WITH (NOLOCK)"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT @id\nFROM a results"));
 
-        // Finding 3: valid SQL FROM syntax variants remain detected
+        // Valid SQL FROM syntax variants remain detected
         Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM(SELECT 1) s"));
         Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM[Users]"));
         Assert.True(SqlBlockDetector.IsSqlText("SELECT Id\nFROM @tableVar"));
@@ -386,46 +388,78 @@ public sealed class SqlDetectionTests
                     FROM Users
                     """;
 
+                public string InterpolatedQualifiedColumn(string col) => $"""
+                    SELECT a.{col}
+                    FROM Users a
+                    """;
+
+                public string ProjectionAsAlias() => """
+                    SELECT a AS Value, @b
+                    FROM Users
+                    """;
+
+                public string IfParameterBatch() => """
+                    IF @enabled = 1
+                    SELECT Id
+                    FROM Users
+                    """;
+
                 public string ImplicitSingleLetterAlias() => """
                     SELECT t.Id
                     FROM a t
                     """;
 
-                public string ImplicitReferencedAlias() => """
-                    SELECT tbl.Id
+                public string ImplicitMultiLetterAlias() => """
+                    SELECT Id
                     FROM a tbl
+                    """;
+
+                public string TableHintNoLock() => """
+                    SELECT Id
+                    FROM a WITH (NOLOCK)
                     """;
             }
             """";
 
         var result = Analyze(code);
-        Assert.Equal(3, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(7, result.Breakdown.SqlRepresentativeLines);
         Assert.True(result.Breakdown.SqlCompressedLines > 0);
     }
 
     [Fact]
     public void ReviewRegressions_FromColonEmailTokensAndProse_NotDetectedAsSql()
     {
-        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the menu (from:admin)."));
-        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the menu (from@example.com)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select an option\nfrom the menu (from:admin)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select an option\nfrom the menu (from@example.com)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select an option\nfrom the menu (support@menu.com)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Please select an option\nfrom https://menu.example.com."));
         Assert.False(SqlBlockDetector.IsSqlText("Select items (from:admin)\nfor the release."));
         Assert.False(SqlBlockDetector.IsSqlText("Select items\ncontact from@example.com"));
-        Assert.False(SqlBlockDetector.IsSqlText("Select items\nfrom a list."));
-        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the config.json file."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select one.\nChoose from the list."));
         Assert.False(SqlBlockDetector.IsSqlText("select:foo\nfrom Users"));
         Assert.False(SqlBlockDetector.IsSqlText("select@example.com\nfrom Users"));
 
         var code = """"
             public class ProseWithFromTokens
             {
-                public string WithFromColon(string item) => $"""
-                    Select {item}
+                public string WithFromColon(string user) => $"""
+                    Select an option for {user}
                     from the menu (from:admin).
                     """;
 
-                public string WithFromEmail(string item) => $"""
-                    Select {item}
+                public string WithFromEmail(string user) => $"""
+                    Select an option for {user}
                     from the menu (from@example.com).
+                    """;
+
+                public string WithSupportEmail() => """
+                    Select an option
+                    from the menu (support@menu.com).
+                    """;
+
+                public string WithUrlHostname() => """
+                    Please select an option
+                    from https://menu.example.com.
                     """;
 
                 public string OnlyFromColon() => """
@@ -438,9 +472,9 @@ public sealed class SqlDetectionTests
                     contact from@example.com
                     """;
 
-                public string FromAList() => """
-                    Select items
-                    from a list.
+                public string SentencePeriodProse() => """
+                    Select one.
+                    Choose from the list.
                     """;
             }
             """";

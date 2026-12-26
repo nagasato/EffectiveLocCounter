@@ -29,8 +29,7 @@ internal static class SqlBlockDetector
     private static readonly Regex SelectWordRegex = new(@"(?<![@:])\bSELECT\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex FromWordRegex = new(@"(?<![@:])\bFROM\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex LeadingSelectRegex = new(@"^[\s(]*SELECT\b(?![@:])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b(?!\.\w|\s*,)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex EnglishFromProseRegex = new(@"\GFROM\s+(?:THE|A|AN|YOUR|THIS|THESE|OUR|ANY)\s+(?!AS\b)(?<next>[A-Za-z_]{2,}\w*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b(?!\.\w|\.\s*__expr__|\s*,|\s+AS\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // M-3: 単独の \bAS\b や緩い [@:]\w+（メール・URI・メンション等）を除外し、英語メッセージ誤検知を防ぐSQL固有シグナル
     private static readonly Regex SqlAuxSignalRegex = new(
@@ -47,7 +46,8 @@ internal static class SqlBlockDetector
         @"|\bFETCH\s+NEXT\b" +
         @"|\bSELECT\s+\*" +
         @"|\bDECLARE\s+@\w+" +
-        @"|\bSET\s+@\w+\s*=",
+        @"|\bSET\s+@\w+\s*=" +
+        @"|\bIF\s+@\w+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly HashSet<string> AppendMethodNames = new(StringComparer.Ordinal)
@@ -173,69 +173,14 @@ internal static class SqlBlockDetector
             return true;
         }
 
-        // 先頭が SELECT で始まり FROM を含む場合（英語メッセージ "Select an item from ..." / "Select ... from the ..." を除外）
-        if (LeadingSelectRegex.IsMatch(cleaned) &&
-            !EnglishSelectProseRegex.IsMatch(cleaned) &&
-            HasNonProseFromClause(cleaned, selectMatch.Index + selectMatch.Length))
+        // 先頭が SELECT で始まり FROM を含む場合（英語メッセージ "Select an item from ..." を除外）
+        if (LeadingSelectRegex.IsMatch(cleaned) && !EnglishSelectProseRegex.IsMatch(cleaned))
         {
             return true;
         }
 
         return false;
     }
-
-    private static bool HasNonProseFromClause(string cleaned, int startIndex)
-    {
-        for (var match = FromWordRegex.Match(cleaned, startIndex); match.Success; match = match.NextMatch())
-        {
-            var proseMatch = EnglishFromProseRegex.Match(cleaned, match.Index);
-            if (!proseMatch.Success)
-            {
-                return true;
-            }
-
-            var nextGroup = proseMatch.Groups["next"];
-            if (HasQualifiedIdentifierReference(cleaned, nextGroup.Value, nextGroup.Index))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool HasQualifiedIdentifierReference(string text, string identifier, int declarationIndex)
-    {
-        if (string.IsNullOrEmpty(identifier))
-        {
-            return false;
-        }
-
-        var searchStart = 0;
-        while (searchStart < text.Length)
-        {
-            var idx = text.IndexOf(identifier, searchStart, StringComparison.OrdinalIgnoreCase);
-            if (idx < 0)
-            {
-                return false;
-            }
-
-            var afterIdx = idx + identifier.Length;
-            var leftBoundary = idx == 0 || !IsWordChar(text[idx - 1]);
-            var qualifiedRight = afterIdx + 1 < text.Length &&
-                                 text[afterIdx] == '.' &&
-                                 IsWordChar(text[afterIdx + 1]);
-            if (idx != declarationIndex && leftBoundary && qualifiedRight)
-            {
-                return true;
-            }
-
-            searchStart = idx + 1;
-        }
-
-        return false;
-    }
-
-    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     private static void ApplyStringBuilderSqlCompression(SyntaxNode root, LineTokenProjection projection)
     {
