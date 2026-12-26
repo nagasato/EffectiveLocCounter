@@ -706,17 +706,124 @@ public sealed class SqlDetectionTests
     }
 
     [Fact]
-    public void PlusConcatenationSql_UpdateWithDynamicTable_DetectedAndProtectsMethodCall()
+    public void PlusConcatenationSql_QualifiedDynamicUpdate_DetectedAndProtectsMethodCall()
     {
         var code = """
             public class Repo
             {
-                public string BuildUpdate(string tenant)
+                public string UpdateWithDboPrefix(string tableName)
                 {
-                    var sql = "UPDATE " +
+                    var sql = "UPDATE dbo." + tableName + " " +
+                              "SET Active = 0 " +
+                              "WHERE Id = @id";
+                    return sql;
+                }
+
+                public string UpdateWithSchemaAndTable(string schema, string tableName)
+                {
+                    var sql = "UPDATE " + schema + "." + tableName + " " +
+                              "SET Active = 0 " +
+                              "WHERE Id = @id";
+                    return sql;
+                }
+
+                public string UpdateWithMethodCall(string tenant)
+                {
+                    var sql = "UPDATE dbo." +
                               ResolveTable(tenant) + " " +
                               "SET Active = 0 " +
                               "WHERE Id = @id";
+                    return sql;
+                }
+
+                public string UpdateWithStringBuilderCtor(string tableName)
+                {
+                    var sb = new StringBuilder("UPDATE dbo." + tableName + " SET Active = 0");
+                    sb.AppendLine("WHERE Id = @id");
+                    return sb.ToString();
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+
+        // UpdateWithDboPrefix
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);
+
+        // UpdateWithSchemaAndTable
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[12].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[13].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[14].PrimaryClassification);
+
+        // UpdateWithMethodCall: ResolveTable(tenant) 行は Logic として保護
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[20].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[21].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[22].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[23].PrimaryClassification);
+
+        // UpdateWithStringBuilderCtor: コンストラクタの修飾付き UPDATE 連結が SQL 検出・圧縮されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[29].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[30].PrimaryClassification);
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_NestedNonStringAdditionSubtree_ProtectedAsLogic()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(int a, int b, int c)
+                {
+                    var sql = "SELECT " +
+                              (a + b + " FROM Users ") +
+                              "WHERE Active = 1";
+                    var sql2 = "SELECT " +
+                               (a + b + c + " FROM Users ") +
+                               "WHERE Active = 1";
+                    var sb = new StringBuilder(a + b);
+                    sb.AppendLine("SELECT Id");
+                    sb.AppendLine("FROM Users");
+                    return sql + sql2 + sb.ToString();
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+
+        // (a + b + " FROM Users ") 内の非文字列加算部分木 a + b が Logic として保護されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);
+
+        // (a + b + c + " FROM Users ") 内の非文字列加算部分木 a + b + c も Logic として保護されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[7].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[9].PrimaryClassification);
+
+        // StringBuilder(a + b) の非文字列 AddExpression が無限再帰せず SQL 圧縮も正常動作すること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[10].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[11].PrimaryClassification);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[12].PrimaryClassification);
+    }
+
+    [Fact]
+    public void PlusConcatenationSql_ParenthesizedSimpleOperands_RemainCompressedWhileComplexProtected()
+    {
+        var code = """
+            public class Repo
+            {
+                public string Query(int id, int a, int b, string tenant, dynamic config)
+                {
+                    var sql = "SELECT Id, Name " +
+                              "FROM " + (config.Schema) + " " +
+                              "WHERE Id = " + (id) + " " +
+                              "AND ParentId = " + ((id)) + " " +
+                              "AND Active = " + (1) + " " +
+                              "AND Total = " + (a + b) + " " +
+                              "AND Table = " + (ResolveTable(tenant)) + " " +
+                              "ORDER BY Id";
                     return sql;
                 }
             }
@@ -724,10 +831,14 @@ public sealed class SqlDetectionTests
 
         var result = Analyze(code);
         Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
-        Assert.Equal(2, result.Breakdown.SqlCompressedLines);
-        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // "UPDATE " +
-        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);             // ResolveTable(tenant) + " " +
-        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);     // "SET Active = 0 " +
-        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[7].PrimaryClassification);     // "WHERE Id = @id";
+        Assert.Equal(5, result.Breakdown.SqlCompressedLines);
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // SELECT
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[5].PrimaryClassification);     // (config.Schema)
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);     // (id)
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[7].PrimaryClassification);     // ((id))
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[8].PrimaryClassification);     // (1)
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);             // (a + b)
+        Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);            // (ResolveTable(tenant))
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[11].PrimaryClassification);    // ORDER BY Id
     }
 }

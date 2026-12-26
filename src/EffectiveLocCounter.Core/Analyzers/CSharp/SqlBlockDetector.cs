@@ -86,10 +86,6 @@ internal static class SqlBlockDetector
                     stringPartCount++;
                     sb.Append(text).Append(' ');
                 }
-                else
-                {
-                    sb.Append(" __expr__ ");
-                }
             }
 
             if (stringPartCount >= 2 && IsSqlText(sb.ToString()))
@@ -547,6 +543,7 @@ internal static class SqlBlockDetector
 
     private static bool IsSimpleInterpolationExpression(ExpressionSyntax expr) => expr switch
     {
+        ParenthesizedExpressionSyntax paren => IsSimpleInterpolationExpression(paren.Expression),
         IdentifierNameSyntax => true,
         LiteralExpressionSyntax => true,
         MemberAccessExpressionSyntax ma => IsSimpleInterpolationExpression(ma.Expression),
@@ -556,7 +553,7 @@ internal static class SqlBlockDetector
 
     private static void FlattenAddExpression(ExpressionSyntax expr, List<ExpressionSyntax> output)
     {
-        if (expr is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.AddExpression))
+        if (expr is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.AddExpression) && ContainsStaticStringPart(bin))
         {
             FlattenAddExpression(bin.Left, output);
             FlattenAddExpression(bin.Right, output);
@@ -573,7 +570,7 @@ internal static class SqlBlockDetector
 
     /// <summary>
     /// 式が文字列リテラル・補間文字列・静的文字列を含む '+' 連結式であるかを判定する。
-    /// `(a + b)` のような非文字列の加算式を単純識別子へ分解してしまうことを防ぐ。
+    /// `(a + b)` や `a + b + " FROM ..."` のような非文字列の加算部分木を単純識別子へ分解してしまうことを防ぐ。
     /// </summary>
     private static bool ContainsStaticStringPart(ExpressionSyntax expr)
     {
@@ -616,7 +613,7 @@ internal static class SqlBlockDetector
                 text = sb.ToString();
                 return true;
 
-            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.AddExpression):
+            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.AddExpression) && ContainsStaticStringPart(bin):
                 var parts = new List<ExpressionSyntax>();
                 FlattenAddExpression(bin, parts);
                 var concat = new StringBuilder();
@@ -628,12 +625,8 @@ internal static class SqlBlockDetector
                         concat.Append(sub).Append(' ');
                         anyString = true;
                     }
-                    else
-                    {
-                        concat.Append(" __expr__ ");
-                    }
                 }
-                text = anyString ? concat.ToString() : string.Empty;
+                text = concat.ToString();
                 return anyString;
 
             default:
