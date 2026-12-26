@@ -197,4 +197,166 @@ public sealed class SqlDetectionTests
         Assert.Equal(0, result.Breakdown.SqlCompressedLines);
         Assert.Equal(4, result.EffectiveLines); // class + 3 lines of Q()
     }
+
+    [Fact]
+    public void InterpolatedEnglishProseMessages_NotFalsePositivelyDetectedAsSql()
+    {
+        var code = """"
+            public class Messages
+            {
+                public string RawPleaseSelect(string userName) => $"""
+                    Please select an option for {userName}
+                    from the list below.
+                    """;
+
+                public string RawLeadingSelectProse(string userName) => $"""
+                    Select an option for {userName}
+                    from the list below.
+                    """;
+
+                public string RawSelectInterpolatedFromTheMenu(string item) => $"""
+                    Select {item}
+                    from the menu.
+                    """;
+
+                public string VerbatimInterpolated(string userName) => $@"Please select an item for {userName}
+            from your saved list.";
+
+                public string ConcatInterpolated(string userName) =>
+                    $"Please select an option for {userName} " +
+                    "from the list below.";
+
+                public string BuilderInterpolated(string userName)
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine($"Please select an option for {userName}");
+                    sb.AppendLine("from the list below.");
+                    return sb.ToString();
+                }
+            }
+            """";
+
+        var result = Analyze(code);
+        Assert.Equal(0, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(0, result.Breakdown.SqlCompressedLines);
+    }
+
+    [Fact]
+    public void NonInterpolatedEnglishProseWithEmailUriMentionOrColonTokens_NotFalsePositivelyDetectedAsSql()
+    {
+        var code = """"
+            public class ContactMessages
+            {
+                public string WithEmail() => """
+                    Please select an option from the list below.
+                    Contact user@example.com for support.
+                    """;
+
+                public string WithUriScheme() => """
+                    Please select a contact method from the list below.
+                    Email mailto:admin or visit https://example.com for help.
+                    """;
+
+                public string WithMentionAndColonTokens() => """
+                    Please select a reviewer from the list below
+                    and ping @admin (status:open, from:admin, 09:00).
+                    """;
+
+                public string LeadingSelectWithEmailAndMention() => """
+                    Select an option from the list below.
+                    Contact user@example.com or @admin (mailto:support).
+                    """;
+
+                public string FormatWithColonSpecifier(int count)
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendFormat("Please select an option from {0:N0} items", count);
+                    sb.AppendLine(" listed below.");
+                    return sb.ToString();
+                }
+            }
+            """";
+
+        var result = Analyze(code);
+        Assert.Equal(0, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(0, result.Breakdown.SqlCompressedLines);
+    }
+
+    [Fact]
+    public void IsSqlText_EnglishProseWithAtOrColonTokens_ReturnsFalse()
+    {
+        Assert.False(SqlBlockDetector.IsSqlText("Please select an option from the list.\nContact user@example.com for help."));
+        Assert.False(SqlBlockDetector.IsSqlText("Please select a channel from the list.\nUse mailto:admin for urgent issues."));
+        Assert.False(SqlBlockDetector.IsSqlText("Please select a reviewer from the list\nand ping @admin (status:open, 09:00)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select an option\nfrom the list (contact: user@example.com, @support)."));
+        Assert.False(SqlBlockDetector.IsSqlText("Select  __expr__ \nfrom the menu."));
+        Assert.False(SqlBlockDetector.IsSqlText("Please select an option from {0:N0} items\nlisted below."));
+    }
+
+    [Fact]
+    public void InterpolatedAndParameterizedSql_StillDetectedAndCompressedAccurately()
+    {
+        var code = """"
+            public class Queries
+            {
+                public string InterpolatedWithWhere(string tableName) => $"""
+                    SELECT Id, Name
+                    FROM {tableName}
+                    WHERE Active = 1
+                    """;
+
+                public string InterpolatedWithoutWhere(string col) => $"""
+                    SELECT {col}
+                    FROM Users
+                    """;
+
+                public string VerbatimInterpolatedSelectStar(int id) => $@"SELECT *
+                    FROM Users
+                    WHERE Id = {id}";
+
+                public string InterpolatedUpdate(string tableName, int id) => $"""
+                    UPDATE {tableName}
+                    SET Active = 0
+                    WHERE Id = {id}
+                    """;
+
+                public string ParameterizedWithAt() => """
+                    SELECT Id, Name
+                    FROM Users
+                    WHERE Id = @id
+                    """;
+
+                public string ParameterizedWithColon() => """
+                    SELECT Id, Name
+                    FROM Users
+                    WHERE Id = :id
+                    """;
+
+                public string StandaloneSelectParams() => """
+                    SELECT @a, @b
+                    FROM Dual
+                    """;
+            }
+            """";
+
+        var result = Analyze(code);
+        Assert.Equal(7, result.Breakdown.SqlRepresentativeLines);
+        Assert.True(result.Breakdown.SqlCompressedLines > 0);
+    }
+
+    [Fact]
+    public void IsSqlText_GenuineParameterizedAndEdgeCaseSql_ReturnsTrue()
+    {
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id, Name\nFROM Users\nWHERE Id = @id"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT Id, Name\nFROM Users\nWHERE Id = :id"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT @a, @b\nFROM Dual"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT :a, :b\nFROM Dual"));
+        Assert.True(SqlBlockDetector.IsSqlText("-- header comment\nSELECT Id\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("/* block comment */\n(SELECT Id\nFROM Users)"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a.Id, a.Name\nFROM Users a"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT a.Id, a.Name\nFROM Users a\nWHERE a.Active = 1"));
+        Assert.True(SqlBlockDetector.IsSqlText("SELECT 'Value from the cache', Id\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("DECLARE @name NVARCHAR(100);\nSELECT @name = Name\nFROM Users"));
+        Assert.True(SqlBlockDetector.IsSqlText("SET @count = (SELECT COUNT(Id)\nFROM Users)"));
+    }
 }

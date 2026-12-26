@@ -29,9 +29,10 @@ internal static class SqlBlockDetector
     private static readonly Regex SelectWordRegex = new(@"\bSELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex FromWordRegex = new(@"\bFROM\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex LeadingSelectRegex = new(@"^[\s(]*SELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex EnglishSelectProseRegex = new(@"^[\s(]*SELECT\s+(?:A|AN|THE|ONE|YOUR|ANY|ALL\s+OF)\b(?!\.\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex EnglishFromProseRegex = new(@"\GFROM\s+(?:THE|A|AN|YOUR|THIS|THESE|OUR|ANY)\s+(?!AS\b)[A-Za-z_]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    // M-3: 単独の \bAS\b を除外し、英語メッセージ誤検知を防ぐSQL固有シグナル
+    // M-3: 単独の \bAS\b や緩い [@:]\w+（メール・URI・メンション等）を除外し、英語メッセージ誤検知を防ぐSQL固有シグナル
     private static readonly Regex SqlAuxSignalRegex = new(
         @"\bWHERE\b" +
         @"|\b(?:INNER|LEFT|RIGHT|FULL|CROSS)\s+JOIN\b" +
@@ -45,7 +46,8 @@ internal static class SqlBlockDetector
         @"|\bOFFSET\s+\d" +
         @"|\bFETCH\s+NEXT\b" +
         @"|\bSELECT\s+\*" +
-        @"|[@:]\w+",
+        @"|\bDECLARE\s+@\w+" +
+        @"|\bSET\s+@\w+\s*=",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly HashSet<string> AppendMethodNames = new(StringComparer.Ordinal)
@@ -171,12 +173,26 @@ internal static class SqlBlockDetector
             return true;
         }
 
-        // 先頭が SELECT で始まり FROM を含む場合（英語メッセージ "Select an item from ..." を除外）
-        if (LeadingSelectRegex.IsMatch(cleaned) && !EnglishSelectProseRegex.IsMatch(cleaned))
+        // 先頭が SELECT で始まり FROM を含む場合（英語メッセージ "Select an item from ..." / "Select ... from the ..." を除外）
+        if (LeadingSelectRegex.IsMatch(cleaned) &&
+            !EnglishSelectProseRegex.IsMatch(cleaned) &&
+            HasNonProseFromClause(cleaned, selectMatch.Index + selectMatch.Length))
         {
             return true;
         }
 
+        return false;
+    }
+
+    private static bool HasNonProseFromClause(string cleaned, int startIndex)
+    {
+        for (var match = FromWordRegex.Match(cleaned, startIndex); match.Success; match = match.NextMatch())
+        {
+            if (!EnglishFromProseRegex.IsMatch(cleaned, match.Index))
+            {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -563,7 +579,7 @@ internal static class SqlBlockDetector
                     }
                     else
                     {
-                        sb.Append(" @p ");
+                        sb.Append(" __expr__ ");
                     }
                 }
                 text = sb.ToString();
