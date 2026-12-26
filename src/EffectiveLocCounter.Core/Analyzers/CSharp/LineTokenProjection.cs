@@ -1,6 +1,7 @@
 using EffectiveLocCounter.Core.Models;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace EffectiveLocCounter.Core.Analyzers.CSharp;
@@ -146,6 +147,43 @@ internal sealed class LineTokenProjection
         }
     }
 
+    /// <summary>
+    /// 指定 TextSpan に一致するトークンをマークするが、対象射影側で AttributeListSyntax 配下に属するトークンはスキップする。
+    /// </summary>
+    public bool MarkSpanExcludingAttributes(TextSpan span, LineRuleFlags flag, HashSet<int> affectedLines)
+    {
+        if (span.Length == 0) return false;
+        if (_tokenIndex.TryGetValue(span, out var slices))
+        {
+            var marked = false;
+            foreach (var (lineIndex, slice) in slices)
+            {
+                if (IsInsideAttributeList(slice.Token))
+                {
+                    continue;
+                }
+
+                slice.ExcludedFlags |= flag;
+                affectedLines.Add(lineIndex);
+                marked = true;
+            }
+            return marked;
+        }
+        return false;
+    }
+
+    private static bool IsInsideAttributeList(SyntaxToken token)
+    {
+        for (var node = token.Parent; node is not null; node = node.Parent)
+        {
+            if (node is AttributeListSyntax)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void MarkTokenOnLine(SyntaxToken token, int lineIndex, LineRuleFlags flag)
     {
         if (token.Span.Length == 0) return;
@@ -165,6 +203,21 @@ internal sealed class LineTokenProjection
     {
         if (node is null) return;
         foreach (var token in node.DescendantTokens(descendIntoTrivia: false))
+        {
+            MarkToken(token, flag);
+        }
+    }
+
+    /// <summary>
+    /// 指定ノード配下のトークンをマークするが、AttributeListSyntax 配下（属性トークン）はスキップする。
+    /// 属性トークンの除外可否は options.ExcludeAttributes のみで独立制御する。
+    /// </summary>
+    public void MarkNodeExcludingAttributes(SyntaxNode? node, LineRuleFlags flag)
+    {
+        if (node is null or AttributeListSyntax) return;
+        foreach (var token in node.DescendantTokens(
+            descendIntoChildren: static child => child is not AttributeListSyntax,
+            descendIntoTrivia: false))
         {
             MarkToken(token, flag);
         }

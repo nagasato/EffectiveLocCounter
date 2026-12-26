@@ -193,4 +193,368 @@ public sealed class DiDetectionTests
         Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);
         Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);
     }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnTraditionalDiMembers()
+    {
+        var code = """
+            public class OrderService
+            {
+                [Inject]
+                private readonly IOrderRepository _repo;
+                [Inject] private readonly ILogger<OrderService> _logger;
+
+                [ActivatorUtilitiesConstructor]
+                public OrderService(
+                    [FromKeyedServices("primary")]
+                    IOrderRepository repo,
+                    [FromKeyedServices("log")] ILogger<OrderService> logger)
+                {
+                    _repo = repo;
+                    _logger = logger;
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![2].PrimaryClassification);         // [Inject]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[3].PrimaryClassification);  // _repo
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);          // [Inject] _logger
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[6].PrimaryClassification);          // [ActivatorUtilitiesConstructor]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[7].PrimaryClassification);  // public OrderService(
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[8].PrimaryClassification);          // [FromKeyedServices("primary")]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[9].PrimaryClassification);  // IOrderRepository repo,
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[10].PrimaryClassification);         // [FromKeyedServices("log")] ILogger...
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[12].PrimaryClassification); // _repo = repo;
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[13].PrimaryClassification); // _logger = logger;
+        Assert.Equal(6, attrOff.EffectiveLines);
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[8].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[9].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[10].PrimaryClassification);
+        Assert.Equal(1, attrOn.EffectiveLines); // class OrderService のみ
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnMixedConstructorDiParam()
+    {
+        var code = """
+            public class Processor
+            {
+                private readonly IOrderRepository _repo;
+
+                public Processor(
+                    [FromKeyedServices("main")] IOrderRepository repo,
+                    int limit)
+                {
+                    _repo = repo;
+                    Validate(limit);
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![5].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[8].PrimaryClassification);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![5].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[8].PrimaryClassification);
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesOnPrimaryConstructorDi()
+    {
+        var code = """
+            public class CustomerService(
+                [FromKeyedServices("primary")]
+                ICustomerRepository repo,
+                [FromKeyedServices("log")] ILogger<CustomerService> logger)
+                : BaseService(logger)
+            {
+                [Inject]
+                private readonly ICustomerRepository _repo = repo;
+                [Inject] private readonly ILogger<CustomerService> _logger = logger;
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![0].PrimaryClassification);        // class CustomerService(
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[1].PrimaryClassification);         // [FromKeyedServices("primary")]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[2].PrimaryClassification); // ICustomerRepository repo,
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[3].PrimaryClassification);         // [FromKeyedServices("log")] ILogger...
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[4].PrimaryClassification); // : BaseService(logger)
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[6].PrimaryClassification);         // [Inject]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[7].PrimaryClassification); // _repo = repo
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[8].PrimaryClassification);         // [Inject] _logger = logger
+        Assert.Equal(5, attrOff.EffectiveLines);
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![1].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[7].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[8].PrimaryClassification);
+        Assert.Equal(1, attrOn.EffectiveLines); // class CustomerService( のみ
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesInDiRegistrationLambda()
+    {
+        var code = """
+            public static class Startup
+            {
+                public static void Register(IServiceCollection services)
+                {
+                    services.AddSingleton([MyAttr] (IServiceProvider sp) => sp.GetRequiredService<OrderService>());
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![4].PrimaryClassification);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![4].PrimaryClassification);
+    }
+
+    [Fact]
+    public void ExcludeAttributesFalse_CrossIfDiFieldOrMerge_DoesNotCollateralExcludeFieldAttributes()
+    {
+        var code = """
+            public class DiagnosticService
+            {
+                [Inject]
+                private readonly ILogger _logger;
+                [Inject] private readonly IOrderRepository _repo;
+
+                public DiagnosticService(ILogger logger, IOrderRepository repo)
+                {
+            #if DEBUG && !TRACE
+                    _logger = logger;
+                    _repo = repo;
+            #else
+                    Console.WriteLine("release");
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![2].PrimaryClassification);         // [Inject]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[3].PrimaryClassification);  // _logger
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);          // [Inject] _repo
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[9].PrimaryClassification);  // _logger = logger;
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[10].PrimaryClassification); // _repo = repo;
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[12].PrimaryClassification);         // Console.WriteLine
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![2].PrimaryClassification);      // [Inject]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);   // _logger
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);   // [Inject] _repo
+    }
+
+    [Fact]
+    public void CrossIfSameLineMultipleDiFields_MergesTokenExclusionsAcrossBranches()
+    {
+        // 同一行の2つの readonly フィールドが別々の #if FOO / #elif BAR で配線され、#else では配線されないケース
+        var code = """
+            public class MultiBranchService
+            {
+                private readonly IFooService _foo; private readonly IBarService _bar;
+                [Inject] private readonly IFooService _attrFoo; private readonly IBarService _attrBar;
+                private readonly IFooService _wired; private readonly int _unwired;
+
+                public MultiBranchService(IFooService foo, IBarService bar)
+                {
+            #if FOO
+                    _foo = foo;
+                    _attrFoo = foo;
+                    _wired = foo;
+            #elif BAR
+                    _bar = bar;
+                    _attrBar = bar;
+            #else
+                    Console.WriteLine("none");
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // _foo (FOO) + _bar (BAR) の両方がトークン単位マージされ、行全体が DiBoilerplate として除外される
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![2].PrimaryClassification);
+        // [Inject] は ExcludeAttributes = false のため未除外のまま残り、Logic として保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[3].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // _unwired はどのブランチでもDI配線されないため Logic として保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // ExcludeAttributes = true では [Inject] + _attrFoo (FOO) + _attrBar (BAR) の全トークンが除外され DiBoilerplate
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);
+        Assert.True(attrOn.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.Attribute));
+        Assert.True(attrOn.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // 非DIフィールド同居行は依然 Logic 保護
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[4].PrimaryClassification);
+    }
+
+    [Fact]
+    public void NestedIfBranchDiFields_MergesTokenExclusionsIntoSecondaryResolvingProjection()
+    {
+        // #if A 内で宣言された readonly フィールドが {A} パスで先に Logic 解決され、
+        // 後続の {A, B} パス（ネストした #if B）で DI 配線が検出されるケース
+        var code = """
+            public class NestedBranchService
+            {
+            #if A
+                private readonly IFooService _foo;
+                [Inject] private readonly IBarService _bar;
+                private readonly IBazService _baz; private readonly int _unwired;
+            #endif
+
+                public NestedBranchService(IFooService foo, IBarService bar, IBazService baz)
+                {
+            #if A
+            #if B
+                    _foo = foo;
+                    _bar = bar;
+                    _baz = baz;
+            #endif
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // {A} で解決された #if A 内フィールドが {A, B} の DI 判定をマージして DiBoilerplate に再分類される
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![3].PrimaryClassification);
+        // inline [Inject] は ExcludeAttributes = false のため Logic のまま保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // 同一行に非DIフィールド _unwired が同居するため Logic 保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[5].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.Attribute));
+        Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[5].PrimaryClassification);
+    }
+
+    [Fact]
+    public void CrossIfSharedSpanBetweenFieldAndAttribute_DoesNotExcludeDestinationAttribute()
+    {
+        // #if/#else により同一位置のトークン "Inject" が一方のパスではDI配線された readonly フィールド名、
+        // もう一方のパスでは属性名 [Inject] として解釈されるケース
+        var code = """
+            public class SharedTokenService
+            {
+            #if AS_FIELD
+                private readonly IOrderRepository
+            #else
+                [
+            #endif
+                Inject
+            #if AS_FIELD
+                ;
+            #else
+                ]
+                public void Run() { }
+            #endif
+
+                public SharedTokenService(IOrderRepository repo)
+                {
+            #if AS_FIELD
+                    Inject = repo;
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // プライマリ射影では AttributeListSyntax 配下のため、DIマージで道連れ除外されず Logic を維持
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![7].PrimaryClassification);
+        Assert.False(attrOff.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[18].PrimaryClassification);
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // ExcludeAttributes = true では属性として除外され、DiBoilerplate には誤分類されない
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![7].PrimaryClassification);
+        Assert.False(attrOn.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+    }
 }

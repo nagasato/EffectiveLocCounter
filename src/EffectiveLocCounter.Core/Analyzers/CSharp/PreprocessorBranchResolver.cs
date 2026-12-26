@@ -35,7 +35,16 @@ internal static class PreprocessorBranchResolver
         }
 
         var candidateSymbolSets = BuildCandidateSymbolSets(primaryRoot);
-        var mergedDiFieldLines = new HashSet<int>(primaryResult.DiFieldLineIndices);
+        var mergedDiFieldTokenSpans = new HashSet<TextSpan>();
+        var resolvedProjections = new LineTokenProjection?[lineCount];
+        var retainedProjections = new List<LineTokenProjection> { primaryResult.Projection };
+        for (var i = 0; i < lineCount; i++)
+        {
+            if (!primaryResult.DisabledLines[i])
+            {
+                resolvedProjections[i] = primaryResult.Projection;
+            }
+        }
 
         var passesRun = 0;
         foreach (var symbols in candidateSymbolSets)
@@ -54,33 +63,55 @@ internal static class PreprocessorBranchResolver
             var root = tree.GetRoot();
             var passResult = CSharpLineAnalyzer.EvaluateSingleTree(sourceText, normalizedLines, root, options);
 
+            var resolvedAnyInPass = false;
             for (var i = 0; i < lineCount; i++)
             {
                 if (unresolved[i] && !passResult.DisabledLines[i])
                 {
                     finalClassifications[i] = passResult.Classifications[i];
                     finalMatchedFlags[i] = passResult.MatchedFlags[i];
+                    resolvedProjections[i] = passResult.Projection;
                     unresolved[i] = false;
                     unresolvedCount--;
+                    resolvedAnyInPass = true;
                 }
             }
 
-            foreach (var diFieldLine in passResult.DiFieldLineIndices)
+            if (resolvedAnyInPass)
             {
-                mergedDiFieldLines.Add(diFieldLine);
+                retainedProjections.Add(passResult.Projection);
+            }
+
+            foreach (var tokenSpan in passResult.DiFieldTokenSpans)
+            {
+                if (!primaryResult.DiFieldTokenSpans.Contains(tokenSpan))
+                {
+                    mergedDiFieldTokenSpans.Add(tokenSpan);
+                }
             }
         }
 
-        // M-1: #if 外の readonly フィールドがいずれかのパスで DI 判定されたら OR マージ
-        if (options.ExcludeDiBoilerplate)
+        // M-1: いずれかのパスで DI 判定された readonly フィールドを、各行を解決した射影へトークン単位で OR マージし再分類
+        if (options.ExcludeDiBoilerplate && mergedDiFieldTokenSpans.Count > 0)
         {
-            foreach (var lineIdx in mergedDiFieldLines)
+            var affectedLines = new HashSet<int>();
+            foreach (var projection in retainedProjections)
             {
-                if (lineIdx >= 0 && lineIdx < lineCount &&
-                    !primaryResult.DiFieldLineIndices.Contains(lineIdx))
+                affectedLines.Clear();
+                foreach (var span in mergedDiFieldTokenSpans)
                 {
-                    finalMatchedFlags[lineIdx] |= LineRuleFlags.DiBoilerplate;
-                    finalClassifications[lineIdx] = CSharpLineAnalyzer.PickHighestPriorityExclusion(finalMatchedFlags[lineIdx]);
+                    projection.MarkSpanExcludingAttributes(span, LineRuleFlags.DiBoilerplate, affectedLines);
+                }
+
+                foreach (var lineIdx in affectedLines)
+                {
+                    if (lineIdx >= 0 && lineIdx < lineCount &&
+                        ReferenceEquals(resolvedProjections[lineIdx], projection))
+                    {
+                        var (cls, flags) = CSharpLineAnalyzer.ResolveLineClassification(projection[lineIdx], options);
+                        finalClassifications[lineIdx] = cls;
+                        finalMatchedFlags[lineIdx] = flags;
+                    }
                 }
             }
         }

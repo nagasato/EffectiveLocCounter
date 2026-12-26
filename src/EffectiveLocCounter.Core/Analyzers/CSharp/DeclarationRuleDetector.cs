@@ -33,27 +33,27 @@ internal static class DeclarationRuleDetector
                     break;
 
                 case EnumDeclarationSyntax enumDecl when options.ExcludeEnums:
-                    projection.MarkNode(enumDecl, LineRuleFlags.EnumDeclaration);
+                    projection.MarkNodeExcludingAttributes(enumDecl, LineRuleFlags.EnumDeclaration);
                     break;
 
                 case RecordDeclarationSyntax recordDecl when options.ExcludeSimpleRecords:
                     if (IsSimpleRecord(recordDecl))
                     {
-                        projection.MarkNode(recordDecl, LineRuleFlags.RecordDeclaration);
+                        MarkSimpleRecordDeclaration(recordDecl, projection);
                     }
                     break;
 
                 case PropertyDeclarationSyntax propDecl when options.ExcludeAutoProperties:
                     if (IsPureAutoProperty(propDecl))
                     {
-                        projection.MarkNode(propDecl, LineRuleFlags.AutoProperty);
+                        projection.MarkNodeExcludingAttributes(propDecl, LineRuleFlags.AutoProperty);
                     }
                     break;
 
                 case FieldDeclarationSyntax fieldDecl when options.ExcludeFieldsAndConstants:
                     if (IsSimpleFieldOrConstant(fieldDecl))
                     {
-                        projection.MarkNode(fieldDecl, LineRuleFlags.FieldOrConstant);
+                        projection.MarkNodeExcludingAttributes(fieldDecl, LineRuleFlags.FieldOrConstant);
                     }
                     break;
             }
@@ -80,11 +80,11 @@ internal static class DeclarationRuleDetector
         }
         projection.MarkToken(ifaceDecl.Keyword, LineRuleFlags.InterfaceDeclaration);
         projection.MarkToken(ifaceDecl.Identifier, LineRuleFlags.InterfaceDeclaration);
-        projection.MarkNode(ifaceDecl.TypeParameterList, LineRuleFlags.InterfaceDeclaration);
-        projection.MarkNode(ifaceDecl.BaseList, LineRuleFlags.InterfaceDeclaration);
+        projection.MarkNodeExcludingAttributes(ifaceDecl.TypeParameterList, LineRuleFlags.InterfaceDeclaration);
+        projection.MarkNodeExcludingAttributes(ifaceDecl.BaseList, LineRuleFlags.InterfaceDeclaration);
         foreach (var constraint in ifaceDecl.ConstraintClauses)
         {
-            projection.MarkNode(constraint, LineRuleFlags.InterfaceDeclaration);
+            projection.MarkNodeExcludingAttributes(constraint, LineRuleFlags.InterfaceDeclaration);
         }
         projection.MarkToken(ifaceDecl.OpenBraceToken, LineRuleFlags.InterfaceDeclaration);
         projection.MarkToken(ifaceDecl.CloseBraceToken, LineRuleFlags.InterfaceDeclaration);
@@ -95,9 +95,32 @@ internal static class DeclarationRuleDetector
         {
             if (IsBodylessInterfaceMember(member))
             {
-                projection.MarkNode(member, LineRuleFlags.InterfaceDeclaration);
+                projection.MarkNodeExcludingAttributes(member, LineRuleFlags.InterfaceDeclaration);
             }
         }
+    }
+
+    private static void MarkSimpleRecordDeclaration(RecordDeclarationSyntax recordDecl, LineTokenProjection projection)
+    {
+        // ヘッダ・プライマリコンストラクタ引数・継承リスト・型制約・外側波括弧/セミコロンのみマーク。
+        // 本体内の自動プロパティ・単純フィールドは ExcludeAutoProperties / ExcludeFieldsAndConstants に委ねる。
+        foreach (var mod in recordDecl.Modifiers)
+        {
+            projection.MarkToken(mod, LineRuleFlags.RecordDeclaration);
+        }
+        projection.MarkToken(recordDecl.Keyword, LineRuleFlags.RecordDeclaration);
+        projection.MarkToken(recordDecl.ClassOrStructKeyword, LineRuleFlags.RecordDeclaration);
+        projection.MarkToken(recordDecl.Identifier, LineRuleFlags.RecordDeclaration);
+        projection.MarkNodeExcludingAttributes(recordDecl.TypeParameterList, LineRuleFlags.RecordDeclaration);
+        projection.MarkNodeExcludingAttributes(recordDecl.ParameterList, LineRuleFlags.RecordDeclaration);
+        projection.MarkNodeExcludingAttributes(recordDecl.BaseList, LineRuleFlags.RecordDeclaration);
+        foreach (var constraint in recordDecl.ConstraintClauses)
+        {
+            projection.MarkNodeExcludingAttributes(constraint, LineRuleFlags.RecordDeclaration);
+        }
+        projection.MarkToken(recordDecl.OpenBraceToken, LineRuleFlags.RecordDeclaration);
+        projection.MarkToken(recordDecl.CloseBraceToken, LineRuleFlags.RecordDeclaration);
+        projection.MarkToken(recordDecl.SemicolonToken, LineRuleFlags.RecordDeclaration);
     }
 
     private static bool IsBodylessInterfaceMember(MemberDeclarationSyntax member) => member switch
