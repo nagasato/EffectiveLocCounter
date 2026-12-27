@@ -208,112 +208,56 @@ internal static class SqlBlockDetector
 
         foreach (var scope in scopes)
         {
-            // Stage 1: スコープ内の各 StringBuilder 変数候補に蓄積される文字列を結合してSQL判定
-            var receiverTexts = new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
-            CollectReceiverTexts(scope, receiverTexts);
+            // Stage 1: 宣言スコープおよび Clear() / 再代入で区切られたライフタイム区間単位で文字列を蓄積しSQL判定
+            var collector = new StringBuilderScopeCollector();
+            collector.Collect(scope);
 
-            var sqlReceivers = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (name, textBuilder) in receiverTexts)
+            var sqlLifetimes = new HashSet<BuilderLifetime>();
+            foreach (var lifetime in collector.AllLifetimes)
             {
-                if (IsSqlText(textBuilder.ToString()))
+                if (IsSqlText(lifetime.Text.ToString()))
                 {
-                    sqlReceivers.Add(name);
+                    sqlLifetimes.Add(lifetime);
                 }
             }
 
-            if (sqlReceivers.Count == 0)
+            if (sqlLifetimes.Count == 0)
             {
                 continue;
             }
 
-            // Stage 2: スコープ配下の各 BlockSyntax（またはトップレベル文列）ごとに連続 Append* を1行圧縮
-            if (scope is CompilationUnitSyntax cu)
+            // Stage 2: スコープ配下の各文列（BlockSyntax / SwitchSectionSyntax / トップレベル文列）ごとに同一SQLライフタイムの連続 Append* を1行圧縮
+            foreach (var statements in collector.StatementLists)
             {
-                var stmts = cu.Members.OfType<GlobalStatementSyntax>().Select(g => g.Statement).ToList();
-                CompressContiguousStatements(stmts, sqlReceivers, projection);
-            }
-
-            foreach (var block in scope.DescendantNodesAndSelf().OfType<BlockSyntax>())
-            {
-                // ネストしたローカル関数内部は別スコープで処理されるためスキップ
-                if (IsInsideNestedLocalFunction(block, scope))
-                {
-                    continue;
-                }
-                CompressContiguousStatements(block.Statements, sqlReceivers, projection);
-            }
-        }
-    }
-
-    private static bool IsInsideNestedLocalFunction(BlockSyntax block, SyntaxNode currentScope)
-    {
-        var cur = block.Parent;
-        while (cur is not null && cur != currentScope)
-        {
-            if (cur is LocalFunctionStatementSyntax)
-            {
-                return true;
-            }
-            cur = cur.Parent;
-        }
-        return false;
-    }
-
-    private static void CollectReceiverTexts(SyntaxNode scope, Dictionary<string, StringBuilder> receiverTexts)
-    {
-        foreach (var node in scope.DescendantNodes())
-        {
-            if (node is LocalFunctionStatementSyntax && node != scope)
-            {
-                continue;
-            }
-
-            if (node is LocalDeclarationStatementSyntax localDecl)
-            {
-                foreach (var variable in localDecl.Declaration.Variables)
-                {
-                    if (IsStringBuilderCreation(variable.Initializer?.Value, out var initialText))
-                    {
-                        var name = variable.Identifier.Text;
-                        if (!receiverTexts.TryGetValue(name, out var sb))
-                        {
-                            sb = new StringBuilder();
-                            receiverTexts[name] = sb;
-                        }
-                        if (!string.IsNullOrEmpty(initialText))
-                        {
-                            sb.Append(initialText).Append('\n');
-                        }
-                    }
-                }
-            }
-            else if (node is ExpressionStatementSyntax exprStmt &&
-                     TryMatchAppendChain(exprStmt.Expression, out var receiver, out var combinedText))
-            {
-                if (!receiverTexts.TryGetValue(receiver, out var sb))
-                {
-                    sb = new StringBuilder();
-                    receiverTexts[receiver] = sb;
-                }
-                sb.Append(combinedText).Append('\n');
+                CompressContiguousStatements(
+                    statements,
+                    collector.BuilderInitStatements,
+                    collector.AppendStatements,
+                    sqlLifetimes,
+                    projection);
             }
         }
     }
 
     private static void CompressContiguousStatements(
         IReadOnlyList<StatementSyntax> statements,
-        HashSet<string> sqlReceivers,
+        Dictionary<StatementSyntax, BuilderLifetime> builderInitStatements,
+        Dictionary<StatementSyntax, BuilderLifetime> appendStatements,
+        HashSet<BuilderLifetime> sqlLifetimes,
         LineTokenProjection projection)
     {
         var i = 0;
         while (i < statements.Count)
         {
-            // パターンA: var sb = new StringBuilder(...); の直後に sb.Append*(...) が続く場合
-            if (TryGetSqlBuilderDeclarationName(statements[i], sqlReceivers, out var declName))
+            // パターンA: var sb = new StringBuilder(...); / sb = new StringBuilder(...); の直後に同一ライフタイムの Append* が続く場合
+            if (builderInitStatements.TryGetValue(statements[i], out var initLifetime) &&
+                sqlLifetimes.Contains(initLifetime))
             {
                 var group = new List<StatementSyntax> { statements[i] };
                 var j = i + 1;
-                while (j < statements.Count && IsSqlAppendStatementFor(statements[j], declName))
+                while (j < statements.Count &&
+                       appendStatements.TryGetValue(statements[j], out var nextLifetime) &&
+                       ReferenceEquals(nextLifetime, initLifetime))
                 {
                     group.Add(statements[j]);
                     j++;
@@ -327,12 +271,15 @@ internal static class SqlBlockDetector
                 }
             }
 
-            // パターンB: 同一 SQL StringBuilder に対する連続 Append* ステートメント（または単一の複数行フルーエントチェーン）
-            if (TryGetSqlAppendReceiver(statements[i], sqlReceivers, out var receiverName))
+            // パターンB: 同一 SQL ライフタイムに対する連続 Append* ステートメント（または単一の複数行フルーエントチェーン）
+            if (appendStatements.TryGetValue(statements[i], out var appendLifetime) &&
+                sqlLifetimes.Contains(appendLifetime))
             {
                 var group = new List<StatementSyntax> { statements[i] };
                 var j = i + 1;
-                while (j < statements.Count && IsSqlAppendStatementFor(statements[j], receiverName))
+                while (j < statements.Count &&
+                       appendStatements.TryGetValue(statements[j], out var nextLifetime) &&
+                       ReferenceEquals(nextLifetime, appendLifetime))
                 {
                     group.Add(statements[j]);
                     j++;
@@ -635,13 +582,446 @@ internal static class SqlBlockDetector
         }
     }
 
-    private static bool IsStringBuilderCreation(ExpressionSyntax? expr, out string? initialText)
+    private sealed class BuilderLifetime(bool isKnownStringBuilder)
+    {
+        public bool IsKnownStringBuilder { get; } = isKnownStringBuilder;
+        public StringBuilder Text { get; } = new();
+    }
+
+    private readonly record struct BuilderChainOp(bool IsClear, string Text);
+
+    /// <summary>
+    /// レキシカルスコープおよび Clear() / 再代入によるライフタイム区間単位で
+    /// StringBuilder の蓄積テキストと対応ステートメントを収集する。
+    /// </summary>
+    private sealed class StringBuilderScopeCollector
+    {
+        private readonly List<Dictionary<string, BuilderLifetime>> _frames = [];
+
+        public List<BuilderLifetime> AllLifetimes { get; } = [];
+        public Dictionary<StatementSyntax, BuilderLifetime> BuilderInitStatements { get; } = [];
+        public Dictionary<StatementSyntax, BuilderLifetime> AppendStatements { get; } = [];
+        public List<IReadOnlyList<StatementSyntax>> StatementLists { get; } = [];
+
+        public void Collect(SyntaxNode scope)
+        {
+            PushFrame();
+
+            switch (scope.Parent)
+            {
+                case BaseMethodDeclarationSyntax m:
+                    BindParameters(m.ParameterList);
+                    break;
+                case LocalFunctionStatementSyntax lf:
+                    BindParameters(lf.ParameterList);
+                    break;
+            }
+
+            if (scope is BlockSyntax block)
+            {
+                StatementLists.Add(block.Statements);
+                foreach (var stmt in block.Statements)
+                {
+                    VisitStatement(stmt);
+                }
+            }
+            else if (scope is CompilationUnitSyntax cu)
+            {
+                var stmts = cu.Members.OfType<GlobalStatementSyntax>().Select(g => g.Statement).ToList();
+                StatementLists.Add(stmts);
+                foreach (var stmt in stmts)
+                {
+                    VisitStatement(stmt);
+                }
+            }
+
+            PopFrame();
+        }
+
+        private void PushFrame() => _frames.Add(new Dictionary<string, BuilderLifetime>(StringComparer.Ordinal));
+
+        private void PopFrame() => _frames.RemoveAt(_frames.Count - 1);
+
+        private BuilderLifetime DeclareInCurrentFrame(string name, bool isKnownStringBuilder)
+        {
+            var lifetime = new BuilderLifetime(isKnownStringBuilder);
+            AllLifetimes.Add(lifetime);
+            _frames[^1][name] = lifetime;
+            return lifetime;
+        }
+
+        private bool TryResolve(string name, out BuilderLifetime? lifetime)
+        {
+            for (var i = _frames.Count - 1; i >= 0; i--)
+            {
+                if (_frames[i].TryGetValue(name, out lifetime))
+                {
+                    return true;
+                }
+            }
+
+            lifetime = null;
+            return false;
+        }
+
+        private BuilderLifetime ResolveOrCreateInRoot(string name)
+        {
+            if (TryResolve(name, out var existing) && existing is not null)
+            {
+                return existing;
+            }
+
+            // フィールド等の未宣言レシーバはルートフレームに登録
+            var lifetime = new BuilderLifetime(isKnownStringBuilder: false);
+            AllLifetimes.Add(lifetime);
+            _frames[0][name] = lifetime;
+            return lifetime;
+        }
+
+        private void BindParameters(ParameterListSyntax parameterList)
+        {
+            foreach (var param in parameterList.Parameters)
+            {
+                DeclareInCurrentFrame(param.Identifier.Text, IsStringBuilderType(param.Type));
+            }
+        }
+
+        private void BindVariableDeclaration(VariableDeclarationSyntax declaration)
+        {
+            var isDeclaredSb = IsStringBuilderType(declaration.Type);
+            foreach (var variable in declaration.Variables)
+            {
+                if (variable.Initializer?.Value is not null)
+                {
+                    VisitNestedAnonymousFunctions(variable.Initializer.Value);
+                }
+                DeclareInCurrentFrame(variable.Identifier.Text, isDeclaredSb);
+            }
+        }
+
+        private void VisitEmbeddedStatement(StatementSyntax stmt)
+        {
+            if (stmt is BlockSyntax)
+            {
+                VisitStatement(stmt);
+                return;
+            }
+
+            PushFrame();
+            VisitStatement(stmt);
+            PopFrame();
+        }
+
+        private void VisitStatement(StatementSyntax stmt)
+        {
+            switch (stmt)
+            {
+                case LocalFunctionStatementSyntax:
+                    // ネストしたローカル関数は別スコープで独立して解析する
+                    return;
+
+                case BlockSyntax block:
+                    PushFrame();
+                    StatementLists.Add(block.Statements);
+                    foreach (var s in block.Statements)
+                    {
+                        VisitStatement(s);
+                    }
+                    PopFrame();
+                    return;
+
+                case LocalDeclarationStatementSyntax localDecl:
+                {
+                    var isDeclaredSb = IsStringBuilderType(localDecl.Declaration.Type);
+                    foreach (var variable in localDecl.Declaration.Variables)
+                    {
+                        if (variable.Initializer?.Value is not null)
+                        {
+                            VisitNestedAnonymousFunctions(variable.Initializer.Value);
+                        }
+
+                        var isSbCreation = IsStringBuilderCreation(
+                            variable.Initializer?.Value,
+                            allowImplicit: isDeclaredSb,
+                            out var initialText);
+
+                        var lifetime = DeclareInCurrentFrame(variable.Identifier.Text, isSbCreation || isDeclaredSb);
+                        if (isSbCreation)
+                        {
+                            if (!string.IsNullOrEmpty(initialText))
+                            {
+                                lifetime.Text.Append(initialText).Append('\n');
+                            }
+                            if (localDecl.Declaration.Variables.Count == 1)
+                            {
+                                BuilderInitStatements[localDecl] = lifetime;
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                case ExpressionStatementSyntax exprStmt:
+                    VisitExpressionStatement(exprStmt);
+                    return;
+
+                case IfStatementSyntax ifStmt:
+                    VisitNestedAnonymousFunctions(ifStmt.Condition);
+                    VisitEmbeddedStatement(ifStmt.Statement);
+                    if (ifStmt.Else is not null)
+                    {
+                        VisitEmbeddedStatement(ifStmt.Else.Statement);
+                    }
+                    return;
+
+                case SwitchStatementSyntax switchStmt:
+                    VisitNestedAnonymousFunctions(switchStmt.Expression);
+                    foreach (var section in switchStmt.Sections)
+                    {
+                        PushFrame();
+                        StatementLists.Add(section.Statements);
+                        foreach (var s in section.Statements)
+                        {
+                            VisitStatement(s);
+                        }
+                        PopFrame();
+                    }
+                    return;
+
+                case TryStatementSyntax tryStmt:
+                    VisitStatement(tryStmt.Block);
+                    foreach (var catchClause in tryStmt.Catches)
+                    {
+                        PushFrame();
+                        if (catchClause.Declaration is { Identifier.Text.Length: > 0 } decl)
+                        {
+                            DeclareInCurrentFrame(decl.Identifier.Text, isKnownStringBuilder: false);
+                        }
+                        if (catchClause.Filter is not null)
+                        {
+                            VisitNestedAnonymousFunctions(catchClause.Filter.FilterExpression);
+                        }
+                        VisitStatement(catchClause.Block);
+                        PopFrame();
+                    }
+                    if (tryStmt.Finally is not null)
+                    {
+                        VisitStatement(tryStmt.Finally.Block);
+                    }
+                    return;
+
+                case ForStatementSyntax forStmt:
+                    PushFrame();
+                    if (forStmt.Declaration is not null)
+                    {
+                        BindVariableDeclaration(forStmt.Declaration);
+                    }
+                    foreach (var init in forStmt.Initializers)
+                    {
+                        VisitNestedAnonymousFunctions(init);
+                    }
+                    if (forStmt.Condition is not null)
+                    {
+                        VisitNestedAnonymousFunctions(forStmt.Condition);
+                    }
+                    foreach (var inc in forStmt.Incrementors)
+                    {
+                        VisitNestedAnonymousFunctions(inc);
+                    }
+                    VisitStatement(forStmt.Statement);
+                    PopFrame();
+                    return;
+
+                case ForEachStatementSyntax forEachStmt:
+                    VisitNestedAnonymousFunctions(forEachStmt.Expression);
+                    PushFrame();
+                    DeclareInCurrentFrame(forEachStmt.Identifier.Text, IsStringBuilderType(forEachStmt.Type));
+                    VisitStatement(forEachStmt.Statement);
+                    PopFrame();
+                    return;
+
+                case ForEachVariableStatementSyntax forEachVarStmt:
+                    VisitNestedAnonymousFunctions(forEachVarStmt.Expression);
+                    PushFrame();
+                    VisitStatement(forEachVarStmt.Statement);
+                    PopFrame();
+                    return;
+
+                case WhileStatementSyntax whileStmt:
+                    VisitNestedAnonymousFunctions(whileStmt.Condition);
+                    VisitEmbeddedStatement(whileStmt.Statement);
+                    return;
+
+                case DoStatementSyntax doStmt:
+                    VisitEmbeddedStatement(doStmt.Statement);
+                    VisitNestedAnonymousFunctions(doStmt.Condition);
+                    return;
+
+                case UsingStatementSyntax usingStmt:
+                    PushFrame();
+                    if (usingStmt.Declaration is not null)
+                    {
+                        BindVariableDeclaration(usingStmt.Declaration);
+                    }
+                    if (usingStmt.Expression is not null)
+                    {
+                        VisitNestedAnonymousFunctions(usingStmt.Expression);
+                    }
+                    VisitStatement(usingStmt.Statement);
+                    PopFrame();
+                    return;
+
+                case FixedStatementSyntax fixedStmt:
+                    PushFrame();
+                    BindVariableDeclaration(fixedStmt.Declaration);
+                    VisitStatement(fixedStmt.Statement);
+                    PopFrame();
+                    return;
+
+                case LockStatementSyntax lockStmt:
+                    VisitNestedAnonymousFunctions(lockStmt.Expression);
+                    VisitEmbeddedStatement(lockStmt.Statement);
+                    return;
+
+                case CheckedStatementSyntax checkedStmt:
+                    VisitStatement(checkedStmt.Block);
+                    return;
+
+                case UnsafeStatementSyntax unsafeStmt:
+                    VisitStatement(unsafeStmt.Block);
+                    return;
+
+                case LabeledStatementSyntax labeledStmt:
+                    VisitStatement(labeledStmt.Statement);
+                    return;
+
+                default:
+                    VisitNestedAnonymousFunctions(stmt);
+                    return;
+            }
+        }
+
+        private void VisitExpressionStatement(ExpressionStatementSyntax exprStmt)
+        {
+            if (exprStmt.Expression is AssignmentExpressionSyntax assign &&
+                assign.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
+                TryGetReceiverName(assign.Left, out var assignedName))
+            {
+                VisitNestedAnonymousFunctions(assign.Right);
+                var wasKnownSb = TryResolve(assignedName, out var existing) && existing is { IsKnownStringBuilder: true };
+                var isSbCreation = IsStringBuilderCreation(assign.Right, allowImplicit: wasKnownSb, out var initialText);
+                var lifetime = DeclareInCurrentFrame(assignedName, isSbCreation || wasKnownSb);
+                if (isSbCreation)
+                {
+                    if (!string.IsNullOrEmpty(initialText))
+                    {
+                        lifetime.Text.Append(initialText).Append('\n');
+                    }
+                    BuilderInitStatements[exprStmt] = lifetime;
+                }
+                return;
+            }
+
+            if (TryParseStringBuilderChain(exprStmt.Expression, out var receiverName, out var ops))
+            {
+                VisitNestedAnonymousFunctions(exprStmt.Expression);
+                BuilderLifetime? activeAppendLifetime = null;
+                foreach (var op in ops)
+                {
+                    if (op.IsClear)
+                    {
+                        var wasKnownSb = TryResolve(receiverName, out var existing) && existing is { IsKnownStringBuilder: true };
+                        DeclareInCurrentFrame(receiverName, isKnownStringBuilder: wasKnownSb);
+                        activeAppendLifetime = null;
+                    }
+                    else
+                    {
+                        var lifetime = ResolveOrCreateInRoot(receiverName);
+                        if (!string.IsNullOrEmpty(op.Text))
+                        {
+                            lifetime.Text.Append(op.Text).Append('\n');
+                        }
+                        activeAppendLifetime = lifetime;
+                    }
+                }
+
+                if (activeAppendLifetime is not null)
+                {
+                    AppendStatements[exprStmt] = activeAppendLifetime;
+                }
+                return;
+            }
+
+            VisitNestedAnonymousFunctions(exprStmt.Expression);
+        }
+
+        private void VisitNestedAnonymousFunctions(SyntaxNode node)
+        {
+            foreach (var child in node.DescendantNodesAndSelf(descendIntoChildren: n =>
+                n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+            {
+                if (child is AnonymousFunctionExpressionSyntax anon)
+                {
+                    VisitAnonymousFunction(anon);
+                }
+            }
+        }
+
+        private void VisitAnonymousFunction(AnonymousFunctionExpressionSyntax anon)
+        {
+            PushFrame();
+            switch (anon)
+            {
+                case SimpleLambdaExpressionSyntax simple:
+                    DeclareInCurrentFrame(simple.Parameter.Identifier.Text, IsStringBuilderType(simple.Parameter.Type));
+                    break;
+                case ParenthesizedLambdaExpressionSyntax paren:
+                    BindParameters(paren.ParameterList);
+                    break;
+                case AnonymousMethodExpressionSyntax anonMethod when anonMethod.ParameterList is not null:
+                    BindParameters(anonMethod.ParameterList);
+                    break;
+            }
+
+            if (anon.Block is not null)
+            {
+                StatementLists.Add(anon.Block.Statements);
+                foreach (var s in anon.Block.Statements)
+                {
+                    VisitStatement(s);
+                }
+            }
+            else if (anon.ExpressionBody is not null)
+            {
+                VisitNestedAnonymousFunctions(anon.ExpressionBody);
+            }
+
+            PopFrame();
+        }
+    }
+
+    private static bool IsStringBuilderType(TypeSyntax? type)
+    {
+        if (type is null)
+        {
+            return false;
+        }
+
+        if (type is NullableTypeSyntax nullable)
+        {
+            type = nullable.ElementType;
+        }
+
+        var typeName = type.ToString();
+        return typeName == "StringBuilder" || typeName.EndsWith(".StringBuilder", StringComparison.Ordinal);
+    }
+
+    private static bool IsStringBuilderCreation(ExpressionSyntax? expr, bool allowImplicit, out string? initialText)
     {
         initialText = null;
         if (expr is ObjectCreationExpressionSyntax objCreate)
         {
-            var typeName = objCreate.Type.ToString();
-            if (typeName == "StringBuilder" || typeName.EndsWith(".StringBuilder", StringComparison.Ordinal))
+            if (IsStringBuilderType(objCreate.Type))
             {
                 if (objCreate.ArgumentList is not null &&
                     objCreate.ArgumentList.Arguments.Count > 0 &&
@@ -652,113 +1032,81 @@ internal static class SqlBlockDetector
                 return true;
             }
         }
-        else if (expr is ImplicitObjectCreationExpressionSyntax implicitCreate)
+        else if (expr is ImplicitObjectCreationExpressionSyntax implicitCreate && allowImplicit)
         {
-            if (implicitCreate.Parent?.Parent is VariableDeclarationSyntax varDecl)
+            if (implicitCreate.ArgumentList.Arguments.Count > 0 &&
+                TryExtractStaticStringText(implicitCreate.ArgumentList.Arguments[0].Expression, out var text))
             {
-                var typeName = varDecl.Type.ToString();
-                if (typeName == "StringBuilder" || typeName.EndsWith(".StringBuilder", StringComparison.Ordinal))
-                {
-                    if (implicitCreate.ArgumentList.Arguments.Count > 0 &&
-                        TryExtractStaticStringText(implicitCreate.ArgumentList.Arguments[0].Expression, out var text))
-                    {
-                        initialText = text;
-                    }
-                    return true;
-                }
+                initialText = text;
             }
-        }
-
-        return false;
-    }
-
-    private static bool TryGetSqlBuilderDeclarationName(
-        StatementSyntax stmt,
-        HashSet<string> sqlReceivers,
-        out string name)
-    {
-        name = string.Empty;
-        if (stmt is LocalDeclarationStatementSyntax localDecl && localDecl.Declaration.Variables.Count == 1)
-        {
-            var variable = localDecl.Declaration.Variables[0];
-            if (sqlReceivers.Contains(variable.Identifier.Text) &&
-                IsStringBuilderCreation(variable.Initializer?.Value, out _))
-            {
-                name = variable.Identifier.Text;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool TryGetSqlAppendReceiver(
-        StatementSyntax stmt,
-        HashSet<string> sqlReceivers,
-        out string receiverName)
-    {
-        receiverName = string.Empty;
-        if (stmt is ExpressionStatementSyntax exprStmt &&
-            TryMatchAppendChain(exprStmt.Expression, out var receiver, out _) &&
-            sqlReceivers.Contains(receiver))
-        {
-            receiverName = receiver;
             return true;
         }
+
         return false;
     }
 
-    private static bool IsSqlAppendStatementFor(StatementSyntax stmt, string receiverName)
-        => stmt is ExpressionStatementSyntax exprStmt
-        && TryMatchAppendChain(exprStmt.Expression, out var receiver, out _)
-        && string.Equals(receiver, receiverName, StringComparison.Ordinal);
-
-    private static bool TryMatchAppendChain(
-        ExpressionSyntax expr,
-        out string receiverName,
-        out string combinedText)
+    private static bool TryGetReceiverName(ExpressionSyntax expr, out string receiverName)
     {
-        receiverName = string.Empty;
-        combinedText = string.Empty;
-
-        var texts = new List<string>();
-        var cur = expr;
-        var matchedAny = false;
-
-        while (cur is InvocationExpressionSyntax inv &&
-               inv.Expression is MemberAccessExpressionSyntax ma &&
-               AppendMethodNames.Contains(ma.Name.Identifier.Text))
-        {
-            matchedAny = true;
-            foreach (var arg in inv.ArgumentList.Arguments)
-            {
-                if (TryExtractStaticStringText(arg.Expression, out var text))
-                {
-                    texts.Add(text);
-                }
-            }
-            cur = ma.Expression;
-        }
-
-        if (!matchedAny)
-        {
-            return false;
-        }
-
-        if (cur is IdentifierNameSyntax id)
+        if (expr is IdentifierNameSyntax id)
         {
             receiverName = id.Identifier.Text;
+            return true;
         }
-        else if (cur is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax, Name: IdentifierNameSyntax fieldId })
+
+        if (expr is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax, Name: IdentifierNameSyntax fieldId })
         {
             receiverName = fieldId.Identifier.Text;
+            return true;
         }
-        else
+
+        receiverName = string.Empty;
+        return false;
+    }
+
+    private static bool TryParseStringBuilderChain(
+        ExpressionSyntax expr,
+        out string receiverName,
+        out List<BuilderChainOp> operations)
+    {
+        receiverName = string.Empty;
+        operations = [];
+
+        var cur = expr;
+        while (cur is InvocationExpressionSyntax inv &&
+               inv.Expression is MemberAccessExpressionSyntax ma)
         {
+            var methodName = ma.Name.Identifier.Text;
+            if (AppendMethodNames.Contains(methodName))
+            {
+                var texts = new List<string>();
+                foreach (var arg in inv.ArgumentList.Arguments)
+                {
+                    if (TryExtractStaticStringText(arg.Expression, out var text))
+                    {
+                        texts.Add(text);
+                    }
+                }
+                operations.Add(new BuilderChainOp(IsClear: false, Text: string.Join('\n', texts)));
+                cur = ma.Expression;
+            }
+            else if (methodName == "Clear" && inv.ArgumentList.Arguments.Count == 0)
+            {
+                operations.Add(new BuilderChainOp(IsClear: true, Text: string.Empty));
+                cur = ma.Expression;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (operations.Count == 0 || !TryGetReceiverName(cur, out receiverName))
+        {
+            operations.Clear();
             return false;
         }
 
-        texts.Reverse();
-        combinedText = string.Join('\n', texts);
+        operations.Reverse();
         return true;
     }
 }
