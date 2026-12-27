@@ -172,6 +172,29 @@ internal sealed class LineTokenProjection
         return false;
     }
 
+    /// <summary>
+    /// 指定 TextSpan に一致するトークンから指定フラグを解除する。
+    /// </summary>
+    public bool UnmarkSpan(TextSpan span, LineRuleFlags flag, HashSet<int> affectedLines)
+    {
+        if (span.Length == 0) return false;
+        if (_tokenIndex.TryGetValue(span, out var slices))
+        {
+            var unmarked = false;
+            foreach (var (lineIndex, slice) in slices)
+            {
+                if ((slice.ExcludedFlags & flag) != 0)
+                {
+                    slice.ExcludedFlags &= ~flag;
+                    affectedLines.Add(lineIndex);
+                    unmarked = true;
+                }
+            }
+            return unmarked;
+        }
+        return false;
+    }
+
     private static bool IsInsideAttributeList(SyntaxToken token)
     {
         for (var node = token.Parent; node is not null; node = node.Parent)

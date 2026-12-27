@@ -55,12 +55,29 @@ internal static class DiBoilerplateDetector
         "AddValidatorsFromAssembly", "AddValidatorsFromAssemblyContaining"
     };
 
+    internal sealed record DiDetectionResult(
+        HashSet<TextSpan> DiFieldTokenSpans,
+        List<ConstructorDiAnalysis> ConstructorAnalyses);
+
+    internal sealed record ConstructorDiAnalysis(
+        TextSpan IdentifierSpan,
+        TextSpan? BodyAnchorSpan,
+        TextSpan NodeSpan,
+        bool IsDisqualified,
+        bool IsPureDiInPass,
+        HashSet<string> AllParamNames,
+        HashSet<string> WiredParamNames,
+        HashSet<TextSpan> AllTokenSpans,
+        HashSet<TextSpan> StructuralOnlyTokenSpans);
+
     /// <summary>
-    /// DIボイラープレートを検出し、マークした readonly フィールドの非属性トークンSpan集合を返す（#if跨ぎパス間ORマージ用）。
+    /// DIボイラープレートを検出し、マークした readonly フィールドの非属性トークンSpan集合と
+    /// コンストラクタ解析結果（#if跨ぎパス間マージ用）を返す。
     /// </summary>
-    public static HashSet<TextSpan> Apply(SyntaxNode root, LineTokenProjection projection, AnalysisOptions options)
+    public static DiDetectionResult Apply(SyntaxNode root, LineTokenProjection projection, AnalysisOptions options)
     {
         var diFieldTokenSpans = new HashSet<TextSpan>();
+        var constructorAnalyses = new List<ConstructorDiAnalysis>();
 
         if (options.ExcludeDiBoilerplate)
         {
@@ -76,7 +93,7 @@ internal static class DiBoilerplateDetector
                 // 1. 通常コンストラクタ注入
                 foreach (var ctor in typeDecl.Members.OfType<ConstructorDeclarationSyntax>())
                 {
-                    AnalyzeConstructorInjection(ctor, readonlyFields, projection, options, diFieldTokenSpans);
+                    AnalyzeConstructorInjection(ctor, readonlyFields, projection, options, diFieldTokenSpans, constructorAnalyses);
                 }
 
                 // 2. C# 12+ プライマリコンストラクタDI（recordはRecordDeclarationルール側で扱うため除外）
@@ -98,7 +115,7 @@ internal static class DiBoilerplateDetector
             }
         }
 
-        return diFieldTokenSpans;
+        return new DiDetectionResult(diFieldTokenSpans, constructorAnalyses);
     }
 
     internal static bool IsLikelyDiType(TypeSyntax? typeSyntax, IReadOnlyList<string> suffixes)
@@ -185,25 +202,76 @@ internal static class DiBoilerplateDetector
         Dictionary<string, FieldDeclarationSyntax> readonlyFields,
         LineTokenProjection projection,
         AnalysisOptions options,
-        HashSet<TextSpan> diFieldTokenSpans)
+        HashSet<TextSpan> diFieldTokenSpans,
+        List<ConstructorDiAnalysis> constructorAnalyses)
     {
+        var identifierSpan = ctor.Identifier.Span;
+        TextSpan? bodyAnchorSpan = ctor.Body is not null && ctor.Body.OpenBraceToken.Span.Length > 0
+            ? ctor.Body.OpenBraceToken.Span
+            : ctor.ExpressionBody is not null && ctor.ExpressionBody.ArrowToken.Span.Length > 0
+                ? ctor.ExpressionBody.ArrowToken.Span
+                : null;
+
+        void RecordAnalysis(
+            bool isDisqualified,
+            bool isPureDiInPass,
+            HashSet<string>? recordedAllParamNames = null,
+            HashSet<string>? recordedWiredParamNames = null)
+        {
+            if (identifierSpan.Length == 0)
+            {
+                return;
+            }
+
+            var allTokenSpans = new HashSet<TextSpan>();
+            if (!isDisqualified)
+            {
+                RecordNodeTokenSpansExcludingAttributes(ctor, allTokenSpans);
+            }
+
+            var structuralSpans = new HashSet<TextSpan>();
+            if (isPureDiInPass)
+            {
+                RecordConstructorStructuralTokenSpans(ctor, structuralSpans);
+            }
+
+            constructorAnalyses.Add(new ConstructorDiAnalysis(
+                identifierSpan,
+                bodyAnchorSpan,
+                ctor.Span,
+                isDisqualified,
+                isPureDiInPass,
+                recordedAllParamNames ?? new HashSet<string>(StringComparer.Ordinal),
+                recordedWiredParamNames ?? new HashSet<string>(StringComparer.Ordinal),
+                allTokenSpans,
+                structuralSpans));
+        }
+
         var parameters = ctor.ParameterList.Parameters;
         if (parameters.Count == 0)
         {
+            var hasNonDiContent = ctor.Initializer is not null
+                || (ctor.Body is not null && ctor.Body.Statements.Count > 0)
+                || ctor.ExpressionBody is not null;
+            RecordAnalysis(isDisqualified: hasNonDiContent, isPureDiInPass: false);
             return;
         }
 
+        var allParamNames = new HashSet<string>(StringComparer.Ordinal);
         var eligibleParams = new Dictionary<string, ParameterSyntax>(StringComparer.Ordinal);
         foreach (var param in parameters)
         {
+            allParamNames.Add(param.Identifier.Text);
             if (!options.DiOnlyLikelyServiceTypes || IsLikelyDiType(param.Type, options.DiTypeSuffixes))
             {
                 eligibleParams[param.Identifier.Text] = param;
             }
         }
 
+        var hasIneligibleParam = eligibleParams.Count < parameters.Count;
         if (eligibleParams.Count == 0)
         {
+            RecordAnalysis(isDisqualified: true, isPureDiInPass: false, allParamNames);
             return;
         }
 
@@ -211,6 +279,7 @@ internal static class DiBoilerplateDetector
         var wiredFieldDecls = new HashSet<FieldDeclarationSyntax>();
         var diStatements = new List<SyntaxNode>();
         var hasNonDiBodyStatements = false;
+        var hasGenuineNonDiBodyStatements = false;
 
         // 1) : base(...) / : this(...) 転送の検査 (M-2)
         var initializerIsDiWiring = false;
@@ -241,6 +310,8 @@ internal static class DiBoilerplateDetector
             }
         }
 
+        var hasNonDiInitializer = ctor.Initializer is not null && !initializerIsDiWiring;
+
         // 2) コンストラクタ本体（ブロックまたは式本体）の検査
         if (ctor.Body is not null)
         {
@@ -261,6 +332,7 @@ internal static class DiBoilerplateDetector
                 else
                 {
                     hasNonDiBodyStatements = true;
+                    hasGenuineNonDiBodyStatements = true;
                 }
             }
 
@@ -287,8 +359,17 @@ internal static class DiBoilerplateDetector
             else
             {
                 hasNonDiBodyStatements = true;
+                hasGenuineNonDiBodyStatements = true;
             }
         }
+
+        var isDisqualified = hasIneligibleParam || hasNonDiInitializer || hasGenuineNonDiBodyStatements;
+        var isPureDiInPass = wiredParamNames.Count > 0 &&
+            wiredParamNames.Count == parameters.Count &&
+            !hasNonDiBodyStatements &&
+            !hasNonDiInitializer;
+
+        RecordAnalysis(isDisqualified, isPureDiInPass, allParamNames, wiredParamNames);
 
         if (wiredParamNames.Count == 0)
         {
@@ -303,8 +384,7 @@ internal static class DiBoilerplateDetector
         }
 
         // 4) 全パラメータがDI配線済み かつ 非DIロジック文なし → コンストラクタ全体を除外（閉じ ')' 含む）
-        if (wiredParamNames.Count == parameters.Count && !hasNonDiBodyStatements &&
-            (ctor.Initializer is null || initializerIsDiWiring))
+        if (isPureDiInPass)
         {
             projection.MarkNodeExcludingAttributes(ctor, LineRuleFlags.DiBoilerplate);
             return;
@@ -602,5 +682,37 @@ internal static class DiBoilerplateDetector
                 target.Add(token.Span);
             }
         }
+    }
+
+    private static void RecordConstructorStructuralTokenSpans(ConstructorDeclarationSyntax ctor, HashSet<TextSpan> target)
+    {
+        static void AddToken(SyntaxToken token, HashSet<TextSpan> set)
+        {
+            if (token.Span.Length > 0)
+            {
+                set.Add(token.Span);
+            }
+        }
+
+        foreach (var mod in ctor.Modifiers)
+        {
+            AddToken(mod, target);
+        }
+
+        AddToken(ctor.Identifier, target);
+        AddToken(ctor.ParameterList.OpenParenToken, target);
+        AddToken(ctor.ParameterList.CloseParenToken, target);
+        foreach (var sep in ctor.ParameterList.Parameters.GetSeparators())
+        {
+            AddToken(sep, target);
+        }
+
+        if (ctor.Body is not null)
+        {
+            AddToken(ctor.Body.OpenBraceToken, target);
+            AddToken(ctor.Body.CloseBraceToken, target);
+        }
+
+        AddToken(ctor.SemicolonToken, target);
     }
 }
