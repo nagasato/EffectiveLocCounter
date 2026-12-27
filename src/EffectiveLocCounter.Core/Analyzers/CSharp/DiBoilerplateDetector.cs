@@ -62,6 +62,7 @@ internal static class DiBoilerplateDetector
     internal sealed record ConstructorDiAnalysis(
         TextSpan IdentifierSpan,
         TextSpan? BodyAnchorSpan,
+        TextSpan NodeSpan,
         bool IsDisqualified,
         bool IsPureDiInPass,
         HashSet<string> AllParamNames,
@@ -237,6 +238,7 @@ internal static class DiBoilerplateDetector
             constructorAnalyses.Add(new ConstructorDiAnalysis(
                 identifierSpan,
                 bodyAnchorSpan,
+                ctor.Span,
                 isDisqualified,
                 isPureDiInPass,
                 recordedAllParamNames ?? new HashSet<string>(StringComparer.Ordinal),
@@ -709,11 +711,6 @@ internal static class DiBoilerplateDetector
         {
             AddToken(ctor.Body.OpenBraceToken, target);
             AddToken(ctor.Body.CloseBraceToken, target);
-        }
-
-        if (ctor.ExpressionBody is not null)
-        {
-            AddToken(ctor.ExpressionBody.ArrowToken, target);
         }
 
         AddToken(ctor.SemicolonToken, target);

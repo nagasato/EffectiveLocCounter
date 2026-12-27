@@ -29,6 +29,12 @@ internal static class PreprocessorBranchResolver
         public bool IsUnreachableBranch { get; set; }
     }
 
+    private sealed record UnresolvedBranch(
+        List<(ExpressionSyntax Expr, bool Expected)> Constraints,
+        List<string> SymbolList,
+        HashSet<string> SourceDefined,
+        HashSet<string> SourceUndefined);
+
     public static (LineClassification[] Classifications, LineRuleFlags[] MatchedFlags) Resolve(
         SourceText sourceText,
         NormalizedSourceLine[] normalizedLines,
@@ -47,8 +53,8 @@ internal static class PreprocessorBranchResolver
             return (finalClassifications, finalMatchedFlags);
         }
 
-        var candidateSymbolSets = BuildCandidateSymbolSets(sourceText, primaryRoot, unresolved);
-        var mergedDiTokenSpans = new HashSet<TextSpan>();
+        var (candidateSymbolSets, solverBudgetExceeded) = BuildCandidateSymbolSets(sourceText, primaryRoot, unresolved);
+        var mergedDiFieldTokenSpans = new HashSet<TextSpan>();
         var constructorObservations = new List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)>();
         foreach (var analysis in primaryResult.DiResult.ConstructorAnalyses)
         {
@@ -66,10 +72,16 @@ internal static class PreprocessorBranchResolver
         }
 
         var passesRun = 0;
+        var hitPassLimit = false;
         foreach (var symbols in candidateSymbolSets)
         {
-            if (unresolvedCount == 0 || passesRun >= MaxExtraAstPasses)
+            if (unresolvedCount == 0)
             {
+                break;
+            }
+            if (passesRun >= MaxExtraAstPasses)
+            {
+                hitPassLimit = true;
                 break;
             }
             passesRun++;
@@ -105,7 +117,7 @@ internal static class PreprocessorBranchResolver
             {
                 if (!primaryResult.DiResult.DiFieldTokenSpans.Contains(tokenSpan))
                 {
-                    mergedDiTokenSpans.Add(tokenSpan);
+                    mergedDiFieldTokenSpans.Add(tokenSpan);
                 }
             }
 
@@ -118,9 +130,16 @@ internal static class PreprocessorBranchResolver
         // M-1: DI フィールドおよび純粋 DI コンストラクタの判定を、各行を解決した射影へトークン単位で反映し再分類
         if (options.ExcludeDiBoilerplate)
         {
-            var unmarksByProjection = CollectConstructorCrossPassAdjustments(constructorObservations, mergedDiTokenSpans);
+            var hasUnverifiedBranches = unresolvedCount > 0 && (hitPassLimit || solverBudgetExceeded);
+            var (constructorMergesByProjection, unmarksByProjection) = CollectConstructorCrossPassAdjustments(
+                sourceText,
+                unresolved,
+                hasUnverifiedBranches,
+                constructorObservations);
 
-            if (mergedDiTokenSpans.Count > 0 || unmarksByProjection.Count > 0)
+            if (mergedDiFieldTokenSpans.Count > 0 ||
+                constructorMergesByProjection.Count > 0 ||
+                unmarksByProjection.Count > 0)
             {
                 var affectedLines = new HashSet<int>();
                 foreach (var projection in retainedProjections)
@@ -135,7 +154,16 @@ internal static class PreprocessorBranchResolver
                         }
                     }
 
-                    foreach (var span in mergedDiTokenSpans)
+                    // コンストラクタ用 Span は当該コンストラクタを構文解析した射影のみに限定適用する
+                    if (constructorMergesByProjection.TryGetValue(projection, out var ctorSpansToMark))
+                    {
+                        foreach (var span in ctorSpansToMark)
+                        {
+                            projection.MarkSpanExcludingAttributes(span, LineRuleFlags.DiBoilerplate, affectedLines);
+                        }
+                    }
+
+                    foreach (var span in mergedDiFieldTokenSpans)
                     {
                         projection.MarkSpanExcludingAttributes(span, LineRuleFlags.DiBoilerplate, affectedLines);
                     }
@@ -163,56 +191,114 @@ internal static class PreprocessorBranchResolver
         return (finalClassifications, finalMatchedFlags);
     }
 
-    private static Dictionary<LineTokenProjection, HashSet<TextSpan>> CollectConstructorCrossPassAdjustments(
-        List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)> observations,
-        HashSet<TextSpan> mergedDiTokenSpans)
+    private static (
+        Dictionary<LineTokenProjection, HashSet<TextSpan>> MergesByProjection,
+        Dictionary<LineTokenProjection, HashSet<TextSpan>> UnmarksByProjection)
+        CollectConstructorCrossPassAdjustments(
+            SourceText sourceText,
+            bool[] unresolved,
+            bool hasUnverifiedBranches,
+            List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)> observations)
     {
+        var mergesByProjection = new Dictionary<LineTokenProjection, HashSet<TextSpan>>();
         var unmarksByProjection = new Dictionary<LineTokenProjection, HashSet<TextSpan>>();
-        if (observations.Count == 0)
+        var count = observations.Count;
+        if (count == 0)
         {
-            return unmarksByProjection;
+            return (mergesByProjection, unmarksByProjection);
         }
 
-        var disqualifiedKeys = new HashSet<TextSpan>();
-        var groupedByIdentifier = new Dictionary<TextSpan, List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)>>();
-
-        foreach (var obs in observations)
+        // IdentifierSpan または BodyAnchorSpan を共有する観測を連結成分として同一コンストラクタグループへ統合
+        var parent = new int[count];
+        for (var i = 0; i < count; i++)
         {
-            if (obs.Analysis.IsDisqualified)
+            parent[i] = i;
+        }
+
+        int Find(int x)
+        {
+            while (parent[x] != x)
             {
-                disqualifiedKeys.Add(obs.Analysis.IdentifierSpan);
-                if (obs.Analysis.BodyAnchorSpan is TextSpan bodySpan)
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        void Union(int a, int b)
+        {
+            var ra = Find(a);
+            var rb = Find(b);
+            if (ra != rb)
+            {
+                parent[rb] = ra;
+            }
+        }
+
+        var firstIndexByKey = new Dictionary<TextSpan, int>();
+        for (var i = 0; i < count; i++)
+        {
+            var analysis = observations[i].Analysis;
+            if (firstIndexByKey.TryGetValue(analysis.IdentifierSpan, out var existingId))
+            {
+                Union(i, existingId);
+            }
+            else
+            {
+                firstIndexByKey[analysis.IdentifierSpan] = i;
+            }
+
+            if (analysis.BodyAnchorSpan is TextSpan bodySpan)
+            {
+                if (firstIndexByKey.TryGetValue(bodySpan, out var existingBody))
                 {
-                    disqualifiedKeys.Add(bodySpan);
+                    Union(i, existingBody);
+                }
+                else
+                {
+                    firstIndexByKey[bodySpan] = i;
                 }
             }
-
-            if (!groupedByIdentifier.TryGetValue(obs.Analysis.IdentifierSpan, out var group))
-            {
-                group = [];
-                groupedByIdentifier[obs.Analysis.IdentifierSpan] = group;
-            }
-            group.Add(obs);
         }
 
-        foreach (var group in groupedByIdentifier.Values)
+        var groups = new Dictionary<int, List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)>>();
+        for (var i = 0; i < count; i++)
         {
-            var isGroupDisqualified = false;
+            var root = Find(i);
+            if (!groups.TryGetValue(root, out var group))
+            {
+                group = [];
+                groups[root] = group;
+            }
+            group.Add(observations[i]);
+        }
+
+        foreach (var group in groups.Values)
+        {
+            var isDisqualifiedOrIncomplete = false;
+            var unionAllParams = new HashSet<string>(StringComparer.Ordinal);
+            var unionWiredParams = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var (_, analysis) in group)
             {
                 if (analysis.IsDisqualified ||
-                    disqualifiedKeys.Contains(analysis.IdentifierSpan) ||
-                    (analysis.BodyAnchorSpan is TextSpan b && disqualifiedKeys.Contains(b)))
+                    (hasUnverifiedBranches && HasUnresolvedLineInSpan(sourceText, unresolved, analysis.NodeSpan)))
                 {
-                    isGroupDisqualified = true;
-                    break;
+                    isDisqualifiedOrIncomplete = true;
                 }
+
+                unionAllParams.UnionWith(analysis.AllParamNames);
+                unionWiredParams.UnionWith(analysis.WiredParamNames);
             }
 
-            if (isGroupDisqualified)
+            var isPureDiAcrossBranches = !isDisqualifiedOrIncomplete &&
+                unionAllParams.Count > 0 &&
+                unionAllParams.IsSubsetOf(unionWiredParams);
+
+            if (!isPureDiAcrossBranches)
             {
-                // いずれかのブランチで非DIロジックを持つコンストラクタが別パスで純粋DI扱いされていた場合、
-                // ヘッダ・括弧等の純粋DI専用トークンから DiBoilerplate を解除する
+                // いずれかのブランチで非DIロジック・未配線パラメータ・未確認分岐が存在する場合、
+                // 別パスで純粋DI扱いされていた構造トークンから DiBoilerplate を解除する
                 foreach (var (projection, analysis) in group)
                 {
                     if (!analysis.IsPureDiInPass || analysis.StructuralOnlyTokenSpans.Count == 0)
@@ -230,35 +316,46 @@ internal static class PreprocessorBranchResolver
                 continue;
             }
 
-            var unionAllParams = new HashSet<string>(StringComparer.Ordinal);
-            var unionWiredParams = new HashSet<string>(StringComparer.Ordinal);
-            var allPassesAlreadyPureDi = true;
-
-            foreach (var (_, analysis) in group)
+            // 純粋DIコンストラクタ：各射影自身が構文解析したコンストラクタ内トークンのみを対象射影へ反映
+            foreach (var (projection, analysis) in group)
             {
-                unionAllParams.UnionWith(analysis.AllParamNames);
-                unionWiredParams.UnionWith(analysis.WiredParamNames);
-                if (!analysis.IsPureDiInPass)
+                if (analysis.IsPureDiInPass || analysis.AllTokenSpans.Count == 0)
                 {
-                    allPassesAlreadyPureDi = false;
+                    continue;
                 }
-            }
 
-            if (!allPassesAlreadyPureDi &&
-                unionAllParams.Count > 0 &&
-                unionAllParams.IsSubsetOf(unionWiredParams))
-            {
-                foreach (var (_, analysis) in group)
+                if (!mergesByProjection.TryGetValue(projection, out var spans))
                 {
-                    mergedDiTokenSpans.UnionWith(analysis.AllTokenSpans);
+                    spans = [];
+                    mergesByProjection[projection] = spans;
                 }
+                spans.UnionWith(analysis.AllTokenSpans);
             }
         }
 
-        return unmarksByProjection;
+        return (mergesByProjection, unmarksByProjection);
     }
 
-    private static List<IReadOnlyList<string>> BuildCandidateSymbolSets(
+    private static bool HasUnresolvedLineInSpan(SourceText sourceText, bool[] unresolved, TextSpan span)
+    {
+        if (span.Length == 0 || unresolved.Length == 0)
+        {
+            return false;
+        }
+
+        var startLine = Math.Clamp(sourceText.Lines.GetLineFromPosition(span.Start).LineNumber, 0, unresolved.Length - 1);
+        var endLine = Math.Clamp(sourceText.Lines.GetLineFromPosition(span.End - 1).LineNumber, 0, unresolved.Length - 1);
+        for (var i = startLine; i <= endLine; i++)
+        {
+            if (unresolved[i])
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static (List<IReadOnlyList<string>> CandidateSymbolSets, bool SolverBudgetExceeded) BuildCandidateSymbolSets(
         SourceText sourceText,
         SyntaxNode root,
         bool[] unresolved)
@@ -271,7 +368,8 @@ internal static class PreprocessorBranchResolver
             if (!trivia.HasStructure) continue;
             var structure = trivia.GetStructure();
 
-            if (structure is IfDirectiveTriviaSyntax or ElifDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or EndIfDirectiveTriviaSyntax)
+            if (structure is IfDirectiveTriviaSyntax or ElifDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or EndIfDirectiveTriviaSyntax
+                or DefineDirectiveTriviaSyntax or UndefDirectiveTriviaSyntax)
             {
                 var lineIndex = sourceText.Lines.GetLineFromPosition(trivia.SpanStart).LineNumber;
                 directives.Add((lineIndex, (DirectiveTriviaSyntax)structure));
@@ -290,22 +388,12 @@ internal static class PreprocessorBranchResolver
             }
         }
 
-        var result = new List<IReadOnlyList<string>>();
-        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-
-        void TryAdd(IEnumerable<string> symbols)
-        {
-            var arr = symbols.Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal).ToArray();
-            if (arr.Length == 0) return;
-            var key = string.Join('|', arr);
-            if (seenKeys.Add(key))
-            {
-                result.Add(arr);
-            }
-        }
-
-        // 1. 親ディレクティブの条件スタック（現在条件=真・先行兄弟条件=偽）を加味して未解決ブランチのシンボル集合を生成
+        // 1. 親ディレクティブの条件スタックおよびトップレベル #define / #undef を追跡し、未解決区間ごとの制約を収集
         var stack = new List<DirectiveFrame>();
+        var sourceDefined = new HashSet<string>(StringComparer.Ordinal);
+        var sourceUndefined = new HashSet<string>(StringComparer.Ordinal);
+        var unresolvedBranches = new List<UnresolvedBranch>();
+        var symbolFrequency = new Dictionary<string, int>(StringComparer.Ordinal);
         var lineCount = unresolved.Length;
 
         for (var i = 0; i < directives.Count; i++)
@@ -313,6 +401,26 @@ internal static class PreprocessorBranchResolver
             var (lineIndex, directive) = directives[i];
             switch (directive)
             {
+                case DefineDirectiveTriviaSyntax defDir when stack.Count == 0:
+                    if (!defDir.Name.IsMissing && !string.IsNullOrEmpty(defDir.Name.Text))
+                    {
+                        sourceDefined.Add(defDir.Name.Text);
+                        sourceUndefined.Remove(defDir.Name.Text);
+                    }
+                    continue;
+
+                case UndefDirectiveTriviaSyntax undefDir when stack.Count == 0:
+                    if (!undefDir.Name.IsMissing && !string.IsNullOrEmpty(undefDir.Name.Text))
+                    {
+                        sourceUndefined.Add(undefDir.Name.Text);
+                        sourceDefined.Remove(undefDir.Name.Text);
+                    }
+                    continue;
+
+                case DefineDirectiveTriviaSyntax:
+                case UndefDirectiveTriviaSyntax:
+                    continue;
+
                 case IfDirectiveTriviaSyntax ifDir:
                     stack.Add(new DirectiveFrame(ifDir.Condition));
                     break;
@@ -368,37 +476,90 @@ internal static class PreprocessorBranchResolver
                 continue;
             }
 
-            var solved = TrySolveStackConstraints(stack);
+            var branch = TryBuildUnresolvedBranch(stack, sourceDefined, sourceUndefined);
+            if (branch is not null)
+            {
+                unresolvedBranches.Add(branch);
+                foreach (var sym in branch.SymbolList)
+                {
+                    symbolFrequency[sym] = symbolFrequency.TryGetValue(sym, out var freq) ? freq + 1 : 1;
+                }
+            }
+        }
+
+        var rawCandidates = new List<string[]>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        void TryAdd(IEnumerable<string> symbols)
+        {
+            var arr = symbols.Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal).ToArray();
+            if (arr.Length == 0) return;
+            var key = string.Join('|', arr);
+            if (seenKeys.Add(key))
+            {
+                rawCandidates.Add(arr);
+            }
+        }
+
+        // 2. 各未解決区間を充足するシンボル集合を頻度優先・単体優先で生成
+        var solverBudgetExceeded = false;
+        foreach (var branch in unresolvedBranches)
+        {
+            var solved = TrySolveBranchConstraints(branch, symbolFrequency, out var branchBudgetExceeded);
+            if (branchBudgetExceeded)
+            {
+                solverBudgetExceeded = true;
+            }
+
             if (solved is not null && solved.Count > 0)
             {
                 TryAdd(solved);
             }
         }
 
-        // 2. フォールバック：全シンボル同時定義（複数独立 #if ブロック等向け）
+        // 3. フォールバック：全シンボル同時定義（複数独立 #if ブロック等向け）
         if (allSymbols.Count > 1)
         {
-            TryAdd(allSymbols);
-        }
-
-        return result;
-    }
-
-    private static bool HasUnresolvedLineInRange(bool[] unresolved, int startInclusive, int endExclusive)
-    {
-        var start = Math.Max(0, startInclusive);
-        var end = Math.Min(unresolved.Length, endExclusive);
-        for (var i = start; i < end; i++)
-        {
-            if (unresolved[i])
+            var fallbackSymbols = allSymbols.Where(s => !sourceUndefined.Contains(s) && !sourceDefined.Contains(s)).ToArray();
+            if (fallbackSymbols.Length > 1)
             {
-                return true;
+                TryAdd(fallbackSymbols);
             }
         }
-        return false;
+
+        // 4. 同時に活性化する未解決区間数が多い候補を優先（同点は生成順を維持）
+        if (rawCandidates.Count <= 1 || unresolvedBranches.Count <= 1)
+        {
+            return (rawCandidates.Cast<IReadOnlyList<string>>().ToList(), solverBudgetExceeded);
+        }
+
+        var ranked = new List<(string[] Symbols, int Coverage, int Order)>(rawCandidates.Count);
+        for (var idx = 0; idx < rawCandidates.Count; idx++)
+        {
+            var candidate = rawCandidates[idx];
+            var coverage = CountActivatedBranches(candidate, unresolvedBranches);
+            ranked.Add((candidate, coverage, idx));
+        }
+
+        ranked.Sort(static (a, b) =>
+        {
+            var cmp = b.Coverage.CompareTo(a.Coverage);
+            return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+        });
+
+        var result = new List<IReadOnlyList<string>>(ranked.Count);
+        foreach (var item in ranked)
+        {
+            result.Add(item.Symbols);
+        }
+
+        return (result, solverBudgetExceeded);
     }
 
-    private static HashSet<string>? TrySolveStackConstraints(List<DirectiveFrame> stack)
+    private static UnresolvedBranch? TryBuildUnresolvedBranch(
+        List<DirectiveFrame> stack,
+        HashSet<string> sourceDefined,
+        HashSet<string> sourceUndefined)
     {
         var constraints = new List<(ExpressionSyntax Expr, bool Expected)>();
         var symbolList = new List<string>();
@@ -424,15 +585,68 @@ internal static class PreprocessorBranchResolver
             }
         }
 
-        var emptySet = new HashSet<string>(StringComparer.Ordinal);
-        if (EvaluateAll(constraints, emptySet))
+        return new UnresolvedBranch(
+            constraints,
+            symbolList,
+            new HashSet<string>(sourceDefined, StringComparer.Ordinal),
+            new HashSet<string>(sourceUndefined, StringComparer.Ordinal));
+    }
+
+    private static int CountActivatedBranches(string[] candidate, List<UnresolvedBranch> branches)
+    {
+        var activated = 0;
+        var effective = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var branch in branches)
         {
-            return emptySet;
+            effective.Clear();
+            foreach (var sym in candidate)
+            {
+                if (!branch.SourceUndefined.Contains(sym))
+                {
+                    effective.Add(sym);
+                }
+            }
+            effective.UnionWith(branch.SourceDefined);
+
+            if (EvaluateAll(branch.Constraints, effective))
+            {
+                activated++;
+            }
         }
 
-        var forcedTrue = new HashSet<string>(StringComparer.Ordinal);
-        var forcedFalse = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (expr, expected) in constraints)
+        return activated;
+    }
+
+    private static bool HasUnresolvedLineInRange(bool[] unresolved, int startInclusive, int endExclusive)
+    {
+        var start = Math.Max(0, startInclusive);
+        var end = Math.Min(unresolved.Length, endExclusive);
+        for (var i = start; i < end; i++)
+        {
+            if (unresolved[i])
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static HashSet<string>? TrySolveBranchConstraints(
+        UnresolvedBranch branch,
+        Dictionary<string, int> symbolFrequency,
+        out bool budgetExceeded)
+    {
+        budgetExceeded = false;
+
+        if (EvaluateAll(branch.Constraints, branch.SourceDefined))
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        var forcedTrue = new HashSet<string>(branch.SourceDefined, StringComparer.Ordinal);
+        var forcedFalse = new HashSet<string>(branch.SourceUndefined, StringComparer.Ordinal);
+        foreach (var (expr, expected) in branch.Constraints)
         {
             if (!TryExtractForcedAssignments(expr, expected, forcedTrue, forcedFalse))
             {
@@ -440,35 +654,84 @@ internal static class PreprocessorBranchResolver
             }
         }
 
-        if (EvaluateAll(constraints, forcedTrue))
+        if (EvaluateAll(branch.Constraints, forcedTrue))
         {
-            return forcedTrue;
+            return SubtractSourceDefined(forcedTrue, branch.SourceDefined);
         }
 
-        var freeSymbols = new List<string>();
-        foreach (var sym in symbolList)
+        // 未解決区間全体での出現頻度降順（同点は元の出現順）で自由変数を整列
+        var freeCandidates = new List<(string Symbol, int Frequency, int Order)>();
+        for (var i = 0; i < branch.SymbolList.Count; i++)
         {
+            var sym = branch.SymbolList[i];
             if (!forcedTrue.Contains(sym) && !forcedFalse.Contains(sym))
             {
-                freeSymbols.Add(sym);
+                var freq = symbolFrequency.TryGetValue(sym, out var f) ? f : 0;
+                freeCandidates.Add((sym, freq, i));
             }
         }
 
-        if (freeSymbols.Count == 0)
+        if (freeCandidates.Count == 0)
         {
             return null;
         }
 
-        var working = new HashSet<string>(forcedTrue, StringComparer.Ordinal);
-        var remainingSteps = MaxSolverSearchSteps;
-        if (SearchSatisfyingAssignment(constraints, freeSymbols, 0, working, ref remainingSteps))
+        freeCandidates.Sort(static (a, b) =>
         {
-            return working;
+            var cmp = b.Frequency.CompareTo(a.Frequency);
+            return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+        });
+
+        var freeSymbols = new List<string>(freeCandidates.Count);
+        foreach (var item in freeCandidates)
+        {
+            freeSymbols.Add(item.Symbol);
         }
 
+        // 1. 単体追加候補（forcedTrue ∪ { sym }）を頻度優先で先行試行（共通シンボル活用＆多変数式での探索打ち切り回避）
+        var working = new HashSet<string>(forcedTrue, StringComparer.Ordinal);
+        foreach (var sym in freeSymbols)
+        {
+            working.Add(sym);
+            if (EvaluateAll(branch.Constraints, working))
+            {
+                return SubtractSourceDefined(working, branch.SourceDefined);
+            }
+            working.Remove(sym);
+        }
+
+        // 2. 有界バックトラッキング探索
+        var remainingSteps = MaxSolverSearchSteps;
+        if (SearchSatisfyingAssignment(branch.Constraints, freeSymbols, 0, working, ref remainingSteps))
+        {
+            return SubtractSourceDefined(working, branch.SourceDefined);
+        }
+
+        // 3. 自由変数をすべて真にするフォールバック
         var allFreeTrue = new HashSet<string>(forcedTrue, StringComparer.Ordinal);
         allFreeTrue.UnionWith(freeSymbols);
-        return EvaluateAll(constraints, allFreeTrue) ? allFreeTrue : null;
+        if (EvaluateAll(branch.Constraints, allFreeTrue))
+        {
+            return SubtractSourceDefined(allFreeTrue, branch.SourceDefined);
+        }
+
+        if (remainingSteps <= 0)
+        {
+            budgetExceeded = true;
+        }
+        return null;
+    }
+
+    private static HashSet<string> SubtractSourceDefined(HashSet<string> solution, HashSet<string> sourceDefined)
+    {
+        if (sourceDefined.Count == 0)
+        {
+            return solution;
+        }
+
+        var result = new HashSet<string>(solution, StringComparer.Ordinal);
+        result.ExceptWith(sourceDefined);
+        return result;
     }
 
     private static bool SearchSatisfyingAssignment(

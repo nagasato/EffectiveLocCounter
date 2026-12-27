@@ -469,4 +469,244 @@ public sealed class PreprocessorTests
         Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[10].PrimaryClassification);  // _logger = logger;
         Assert.Equal(1, result.EffectiveLines); // class NestedDiService のみ
     }
+
+    [Fact]
+    public void ExpressionBodiedConstructor_WithConditionalNonDiInitializer_KeepsArrowWiringAsDiBoilerplate()
+    {
+        var code = """
+            public class ArrowService : BaseService
+            {
+                private readonly ILogger _logger;
+
+                public ArrowService(ILogger logger)
+            #if DEBUG
+                    : base("debug")
+            #endif
+                    => _logger = logger;
+            }
+            """;
+
+        var result = Analyze(code, new AnalysisOptions { ExcludeFieldsAndConstants = false });
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification); // _logger
+        Assert.Equal(LineClassification.Logic, result.LineDetails[4].PrimaryClassification);          // public ArrowService(ILogger logger)
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);          // : base("debug")
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[8].PrimaryClassification);  // => _logger = logger;
+    }
+
+    [Fact]
+    public void ConstructorWithBranchesExceedingPassLimit_DoesNotMergeUnverifiedHeaderAsPureDi()
+    {
+        var code = """
+            public class ManyBranchService
+            {
+                private readonly ILogger _logger;
+
+                public ManyBranchService(ILogger logger)
+                {
+            #if B1
+                    _logger = logger;
+            #elif B2
+                    _logger = logger;
+            #elif B3
+                    _logger = logger;
+            #elif B4
+                    _logger = logger;
+            #elif B5
+                    _logger = logger;
+            #elif B6
+                    _logger = logger;
+            #elif B7
+                    _logger = logger;
+            #elif B8
+                    _logger = logger;
+            #elif B9
+                    Console.WriteLine("non-di");
+            #endif
+                }
+            }
+            """;
+
+        var opts = new AnalysisOptions
+        {
+            ExcludeFieldsAndConstants = false,
+            ExcludeSymbolOnlyLines = false
+        };
+        var result = Analyze(code, opts);
+        // 8パス上限で B9 が未確認のまま残るため、ヘッダ・波括弧は純粋DIとして誤除外されない
+        Assert.Equal(LineClassification.Logic, result.LineDetails![4].PrimaryClassification); // public ManyBranchService(ILogger logger)
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);  // {
+        Assert.Equal(LineClassification.Logic, result.LineDetails[23].PrimaryClassification); // Console.WriteLine("non-di");
+        Assert.Equal(LineClassification.Logic, result.LineDetails[25].PrimaryClassification); // }
+    }
+
+    [Fact]
+    public void SharedBodyBetweenConstructorAndMethod_DoesNotLeakConstructorSpansIntoMethod()
+    {
+        var code = """
+            public class SharedBodyService
+            {
+                private readonly ILogger _log;
+            #if X
+                public SharedBodyService(ILogger log)
+            #else
+                public void Init(ILogger log)
+            #endif
+                {
+                    ArgumentNullException.ThrowIfNull(log);
+            #if X && W
+                    _log = log;
+            #endif
+                }
+            }
+            """;
+
+        var result = Analyze(code, new AnalysisOptions { ExcludeFieldsAndConstants = false });
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification); // _log
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[4].PrimaryClassification);  // public SharedBodyService(ILogger log)
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);          // public void Init(ILogger log)
+        // プライマリ射影ではメソッド本体に属するガードのため、コンストラクタ用Spanが漏れて除外されない
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);          // ArgumentNullException.ThrowIfNull(log);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[11].PrimaryClassification); // _log = log;
+    }
+
+    [Fact]
+    public void ConditionalConstructorHeadersSharingBodyWithIndependentAssign_MergesBothHeaders()
+    {
+        var code = """
+            public class SplitHeaderService
+            {
+                private readonly ILogger _logger;
+            #if HEADER && !ASSIGN
+                public SplitHeaderService(ILogger logger)
+            #else
+                internal SplitHeaderService(ILogger logger)
+            #endif
+                {
+            #if ASSIGN
+                    _logger = logger;
+            #endif
+                }
+            }
+            """;
+
+        var result = Analyze(code, new AnalysisOptions { ExcludeFieldsAndConstants = false });
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification);  // _logger
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[4].PrimaryClassification);   // public SplitHeaderService(ILogger logger)
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[6].PrimaryClassification);   // internal SplitHeaderService(ILogger logger)
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[10].PrimaryClassification);  // _logger = logger;
+        Assert.Equal(1, result.EffectiveLines); // class のみ
+    }
+
+    [Fact]
+    public void ConditionalUnusedDiParameter_ClearsPrimaryPureDiStructure()
+    {
+        var code = """
+            public class ConditionalUnusedParamService
+            {
+                private readonly ILogger _logger;
+
+                public ConditionalUnusedParamService(
+                    ILogger logger
+            #if DEBUG
+                    , IOrderRepository unused
+            #endif
+                )
+                {
+                    _logger = logger;
+                }
+            }
+            """;
+
+        var opts = new AnalysisOptions
+        {
+            ExcludeFieldsAndConstants = false,
+            ExcludeSymbolOnlyLines = false
+        };
+        var result = Analyze(code, opts);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification); // _logger
+        // DEBUG 側に未配線パラメータ unused があるため、プライマリで純粋DI扱いだったヘッダ・括弧・波括弧が解除される
+        Assert.Equal(LineClassification.Logic, result.LineDetails[4].PrimaryClassification);          // public ConditionalUnusedParamService(
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[5].PrimaryClassification);  // ILogger logger
+        Assert.Equal(LineClassification.Logic, result.LineDetails[7].PrimaryClassification);          // , IOrderRepository unused
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);          // )
+        Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);         // {
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[11].PrimaryClassification); // _logger = logger;
+        Assert.Equal(LineClassification.Logic, result.LineDetails[12].PrimaryClassification);         // }
+    }
+
+    [Fact]
+    public void SourceUndefAndDefine_ReflectedInConditionSolver()
+    {
+        var code = """
+            #undef B
+            public class UndefSample
+            {
+            #if (A || B) && !C
+                public string Value { get; set; }
+            #endif
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(1, result.EffectiveLines); // class のみ
+    }
+
+    [Fact]
+    public void SharedSymbolAcrossMoreThanEightBlocks_PrioritizedWithinPassBudget()
+    {
+        var code = """
+            public class SharedSymbolSample
+            {
+            #if COMMON || S1
+                public string P1 { get; set; }
+            #endif
+            #if COMMON || S2
+                public string P2 { get; set; }
+            #endif
+            #if COMMON || S3
+                public string P3 { get; set; }
+            #endif
+            #if COMMON || S4
+                public string P4 { get; set; }
+            #endif
+            #if COMMON || S5
+                public string P5 { get; set; }
+            #endif
+            #if COMMON || S6
+                public string P6 { get; set; }
+            #endif
+            #if COMMON || S7
+                public string P7 { get; set; }
+            #endif
+            #if COMMON || S8
+                public string P8 { get; set; }
+            #endif
+            #if S9 || COMMON
+                public string P9 { get; set; }
+            #endif
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(9, result.Breakdown.AutoPropertyLines);
+        Assert.Equal(1, result.EffectiveLines); // class のみ
+    }
+
+    [Fact]
+    public void ManyVariableConditionSatisfiedBySingleSymbol_NotTruncatedBySearchBudget()
+    {
+        var code = """
+            public class WideConditionSample
+            {
+            #if (A != B) && (!C || D) && (!E || F) && (!G || H) && (!I || J) && (!K || L)
+                public string Prop { get; set; }
+            #endif
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![3].PrimaryClassification);
+        Assert.Equal(1, result.EffectiveLines); // class のみ
+    }
 }
