@@ -468,6 +468,25 @@ internal static class SqlBlockDetector
             }
         }
 
+        // new StringBuilder(...) / new(...) のコンストラクタ引数に複雑式（メソッド呼び出し等）が渡されている場合も保護
+        foreach (var creation in node.DescendantNodesAndSelf().OfType<BaseObjectCreationExpressionSyntax>())
+        {
+            if (creation.ArgumentList is null)
+            {
+                continue;
+            }
+
+            foreach (var arg in creation.ArgumentList.Arguments)
+            {
+                if (arg.Expression is not LiteralExpressionSyntax &&
+                    arg.Expression is not InterpolatedStringExpressionSyntax &&
+                    !IsSimpleInterpolationExpression(arg.Expression))
+                {
+                    AddDescendantTokenSpans(arg.Expression, complexTokens);
+                }
+            }
+        }
+
         foreach (var token in node.DescendantTokens(descendIntoTrivia: false))
         {
             if (token.Span.Length == 0 || complexTokens.Contains(token.Span))
@@ -978,6 +997,16 @@ internal static class SqlBlockDetector
                 TryGetReceiverName(assign.Left, out var assignedName, out var assignedIsThis))
             {
                 VisitNestedAnonymousFunctions(assign.Right);
+
+                // 同一レシーバへの Append*/Clear チェーン再代入（例: sb = sb.AppendLine(...);）は既存ライフタイムを継続する
+                if (TryParseStringBuilderChain(assign.Right, out var rhsReceiver, out var rhsIsThis, out var rhsOps) &&
+                    string.Equals(rhsReceiver, assignedName, StringComparison.Ordinal) &&
+                    rhsIsThis == assignedIsThis)
+                {
+                    ApplyBuilderChain(exprStmt, rhsReceiver, rhsIsThis, rhsOps);
+                    return;
+                }
+
                 var wasKnownSb = TryResolve(assignedName, assignedIsThis, out var existing) && existing is { IsKnownStringBuilder: true };
                 var isSbCreation = IsStringBuilderCreation(assign.Right, allowImplicit: wasKnownSb, out var initialText);
                 var lifetime = ResetReceiver(assignedName, assignedIsThis, isKnownStringBuilder: isSbCreation || wasKnownSb);
@@ -995,42 +1024,51 @@ internal static class SqlBlockDetector
             if (TryParseStringBuilderChain(exprStmt.Expression, out var receiverName, out var receiverIsThis, out var ops))
             {
                 VisitNestedAnonymousFunctions(exprStmt.Expression);
-                var sawAppend = false;
-                var hasAppendBeforeClear = false;
-                BuilderLifetime? activeAppendLifetime = null;
-                foreach (var op in ops)
-                {
-                    if (op.IsClear)
-                    {
-                        if (sawAppend)
-                        {
-                            hasAppendBeforeClear = true;
-                        }
-                        var wasKnownSb = TryResolve(receiverName, receiverIsThis, out var existing) && existing is { IsKnownStringBuilder: true };
-                        ResetReceiver(receiverName, receiverIsThis, isKnownStringBuilder: wasKnownSb);
-                        activeAppendLifetime = null;
-                    }
-                    else
-                    {
-                        var lifetime = ResolveOrCreate(receiverName, receiverIsThis);
-                        if (!string.IsNullOrEmpty(op.Text))
-                        {
-                            lifetime.Text.Append(op.Text).Append('\n');
-                        }
-                        sawAppend = true;
-                        activeAppendLifetime = lifetime;
-                    }
-                }
-
-                // Append 後に Clear を含む混合チェーンはリセット前の非SQL行を保護するため文全体の圧縮対象から外す
-                if (activeAppendLifetime is not null && !hasAppendBeforeClear)
-                {
-                    AppendStatements[exprStmt] = activeAppendLifetime;
-                }
+                ApplyBuilderChain(exprStmt, receiverName, receiverIsThis, ops);
                 return;
             }
 
             VisitNestedAnonymousFunctions(exprStmt.Expression);
+        }
+
+        private void ApplyBuilderChain(
+            ExpressionStatementSyntax exprStmt,
+            string receiverName,
+            bool receiverIsThis,
+            List<BuilderChainOp> ops)
+        {
+            var sawAppend = false;
+            var hasAppendBeforeClear = false;
+            BuilderLifetime? activeAppendLifetime = null;
+            foreach (var op in ops)
+            {
+                if (op.IsClear)
+                {
+                    if (sawAppend)
+                    {
+                        hasAppendBeforeClear = true;
+                    }
+                    var wasKnownSb = TryResolve(receiverName, receiverIsThis, out var existing) && existing is { IsKnownStringBuilder: true };
+                    ResetReceiver(receiverName, receiverIsThis, isKnownStringBuilder: wasKnownSb);
+                    activeAppendLifetime = null;
+                }
+                else
+                {
+                    var lifetime = ResolveOrCreate(receiverName, receiverIsThis);
+                    if (!string.IsNullOrEmpty(op.Text))
+                    {
+                        lifetime.Text.Append(op.Text).Append('\n');
+                    }
+                    sawAppend = true;
+                    activeAppendLifetime = lifetime;
+                }
+            }
+
+            // Append 後に Clear を含む混合チェーンはリセット前の非SQL行を保護するため文全体の圧縮対象から外す
+            if (activeAppendLifetime is not null && !hasAppendBeforeClear)
+            {
+                AppendStatements[exprStmt] = activeAppendLifetime;
+            }
         }
 
         private void VisitNestedAnonymousFunctions(SyntaxNode node)

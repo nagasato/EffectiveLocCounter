@@ -1280,4 +1280,72 @@ public sealed class SqlDetectionTests
         Assert.Equal(2, result.Breakdown.SqlRepresentativeLines);
         Assert.Equal(4, result.Breakdown.SqlCompressedLines);
     }
+
+    [Fact]
+    public void StringBuilder_SameReceiverAppendReassignment_PreservesLifetimeAndClearStillResets()
+    {
+        var code = """
+            public class Repo
+            {
+                public void Run()
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine("SELECT Id");
+                    sb.AppendLine("FROM Users");
+                    sb = sb.AppendLine("WHERE Active = 1");
+                    sb.AppendLine("ORDER BY Id");
+                    sb.AppendLine("OFFSET 0 ROWS");
+                    Execute(sb.ToString());
+
+                    sb = sb.Clear().AppendLine("Log 1");
+                    sb.AppendLine("Log 2");
+                    Log(sb.ToString());
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        // 同一レシーバへの AppendLine 再代入は既存 SQL ライフタイムを継続し、後続の ORDER BY / OFFSET も圧縮されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // var sb
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[5].PrimaryClassification);      // SELECT Id
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);      // FROM Users
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[7].PrimaryClassification);      // sb = sb.AppendLine("WHERE Active = 1");
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[8].PrimaryClassification);      // ORDER BY Id
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[9].PrimaryClassification);      // OFFSET 0 ROWS
+
+        // Clear を含む同一レシーバ再代入は新ライフタイムへリセットされ、後続ログは Logic のまま保護されること
+        Assert.Equal(LineClassification.Logic, result.LineDetails[12].PrimaryClassification); // sb = sb.Clear().AppendLine("Log 1");
+        Assert.Equal(LineClassification.Logic, result.LineDetails[13].PrimaryClassification); // sb.AppendLine("Log 2");
+
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(5, result.Breakdown.SqlCompressedLines);
+    }
+
+    [Fact]
+    public void StringBuilder_MultiLineComplexConstructorArg_ProtectedAsLogic()
+    {
+        var code = """
+            public class Repo
+            {
+                public void Run()
+                {
+                    StringBuilder sb = new();
+                    sb = new StringBuilder(
+                        GetHeader());
+                    sb.AppendLine("SELECT Id");
+                    sb.AppendLine("FROM Users");
+                    Execute(sb.ToString());
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(LineClassification.Logic, result.LineDetails![4].PrimaryClassification);             // StringBuilder sb = new();
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[5].PrimaryClassification);  // sb = new StringBuilder(
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);              // GetHeader()); -> protected as Logic!
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[7].PrimaryClassification);      // SELECT Id
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[8].PrimaryClassification);      // FROM Users
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(2, result.Breakdown.SqlCompressedLines);
+    }
 }
