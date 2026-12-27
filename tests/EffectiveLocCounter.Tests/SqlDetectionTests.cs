@@ -1348,4 +1348,46 @@ public sealed class SqlDetectionTests
         Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
         Assert.Equal(2, result.Breakdown.SqlCompressedLines);
     }
+
+    [Fact]
+    public void StringBuilder_MultiLineConcatConstructorArg_CompressesSimplePartsAndProtectsComplex()
+    {
+        var code = """
+            public class Repo
+            {
+                public void Run(string col)
+                {
+                    var sb = new StringBuilder(
+                        "SELECT " +
+                        "Id, " +
+                        col);
+                    sb.AppendLine("FROM Users");
+                    Execute(sb.ToString());
+
+                    var sb2 = new StringBuilder(
+                        "SELECT " +
+                        GetHeader());
+                    sb2.AppendLine("FROM Orders");
+                    Execute(sb2.ToString());
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        // 単純な複数行文字列 '+' 連結コンストラクタ引数は従来どおり圧縮されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // var sb = new StringBuilder(
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[5].PrimaryClassification);      // "SELECT " +
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);      // "Id, " +
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[7].PrimaryClassification);      // col);
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[8].PrimaryClassification);      // FROM Users
+
+        // '+' 連結内にメソッド呼び出しを含む場合、リテラル行は圧縮されメソッド呼び出し行のみ Logic として保護されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[11].PrimaryClassification); // var sb2 = new StringBuilder(
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[12].PrimaryClassification);     // "SELECT " +
+        Assert.Equal(LineClassification.Logic, result.LineDetails[13].PrimaryClassification);             // GetHeader());
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[14].PrimaryClassification);     // FROM Orders
+
+        Assert.Equal(2, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(6, result.Breakdown.SqlCompressedLines);
+    }
 }

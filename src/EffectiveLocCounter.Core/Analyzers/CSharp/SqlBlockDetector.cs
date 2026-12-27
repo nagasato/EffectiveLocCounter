@@ -469,6 +469,7 @@ internal static class SqlBlockDetector
         }
 
         // new StringBuilder(...) / new(...) のコンストラクタ引数に複雑式（メソッド呼び出し等）が渡されている場合も保護
+        // 単純な文字列 '+' 連結は FlattenAddExpression で分解し、複雑なオペランドのみを保護する
         foreach (var creation in node.DescendantNodesAndSelf().OfType<BaseObjectCreationExpressionSyntax>())
         {
             if (creation.ArgumentList is null)
@@ -478,12 +479,7 @@ internal static class SqlBlockDetector
 
             foreach (var arg in creation.ArgumentList.Arguments)
             {
-                if (arg.Expression is not LiteralExpressionSyntax &&
-                    arg.Expression is not InterpolatedStringExpressionSyntax &&
-                    !IsSimpleInterpolationExpression(arg.Expression))
-                {
-                    AddDescendantTokenSpans(arg.Expression, complexTokens);
-                }
+                AddComplexExpressionTokens(arg.Expression, complexTokens);
             }
         }
 
@@ -497,6 +493,33 @@ internal static class SqlBlockDetector
         }
 
         return owned;
+    }
+
+    private static void AddComplexExpressionTokens(ExpressionSyntax expr, HashSet<TextSpan> complexTokens)
+    {
+        if (ContainsStaticStringPart(expr) &&
+            (expr is BinaryExpressionSyntax || expr is ParenthesizedExpressionSyntax))
+        {
+            var parts = new List<ExpressionSyntax>();
+            FlattenAddExpression(expr, parts);
+            foreach (var part in parts)
+            {
+                if (part is not LiteralExpressionSyntax &&
+                    part is not InterpolatedStringExpressionSyntax &&
+                    !IsSimpleInterpolationExpression(part))
+                {
+                    AddDescendantTokenSpans(part, complexTokens);
+                }
+            }
+            return;
+        }
+
+        if (expr is not LiteralExpressionSyntax &&
+            expr is not InterpolatedStringExpressionSyntax &&
+            !IsSimpleInterpolationExpression(expr))
+        {
+            AddDescendantTokenSpans(expr, complexTokens);
+        }
     }
 
     private static void AddDescendantTokenSpans(SyntaxNode node, HashSet<TextSpan> target)
