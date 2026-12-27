@@ -676,6 +676,8 @@ public sealed class DiDetectionTests
                 public static void Register(IServiceCollection services, WebApplicationBuilder builder, CustomBuilder otherBuilder, IConfiguration config)
                 {
                     services.BuildServiceProvider().GetRequiredService<IOrderRepository>().Save();
+                    services.AddLogging().BuildServiceProvider().GetRequiredService<ILogger<object>>().LogInformation("Started");
+                    services.AddScoped<IOrderRepository, OrderRepository>().BuildServiceProvider();
                     services.Where(d => d.Lifetime == ServiceLifetime.Singleton).ToList();
                     services.CustomExtension().AddScoped<IOrderRepository, OrderRepository>();
                     otherBuilder.AddOptions<MyOpt>().Bind(config).ValidateOnStart();
@@ -686,7 +688,7 @@ public sealed class DiDetectionTests
 
         var result = Analyze(code);
         Assert.Equal(0, result.Breakdown.DiBoilerplateLines);
-        for (var i = 4; i <= 8; i++)
+        for (var i = 4; i <= 10; i++)
         {
             Assert.Equal(LineClassification.Logic, result.LineDetails![i].PrimaryClassification);
         }

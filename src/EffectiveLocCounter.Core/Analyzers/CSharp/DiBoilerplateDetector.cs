@@ -415,7 +415,13 @@ internal static class DiBoilerplateDetector
 
         while (cur is InvocationExpressionSyntax inv && inv.Expression is MemberAccessExpressionSyntax ma)
         {
-            rootMethodName = ma.Name.Identifier.Text;
+            var methodName = ma.Name.Identifier.Text;
+            // BuildServiceProvider() は登録フェーズからサービス解決・実処理フェーズへ遷移するため除外しない
+            if (string.Equals(methodName, "BuildServiceProvider", StringComparison.Ordinal))
+            {
+                return;
+            }
+            rootMethodName = methodName;
             cur = ma.Expression;
         }
 
