@@ -129,7 +129,7 @@ public sealed class CSharpLineAnalyzer : ISourceLineAnalyzer
 
         // Step 3: AST除外ルール適用（宣言/DTO系 → DIボイラープレート → SQL 1行圧縮オーバーレイ）
         DeclarationRuleDetector.Apply(root, projection, options);
-        var diFieldTokenSpans = DiBoilerplateDetector.Apply(root, projection, options);
+        var diResult = DiBoilerplateDetector.Apply(root, projection, options);
         SqlBlockDetector.Apply(root, projection, options);
 
         // Step 4: 行単位集約＆厳密優先順位解決
@@ -146,7 +146,7 @@ public sealed class CSharpLineAnalyzer : ISourceLineAnalyzer
             matchedFlags[i] = flags;
         }
 
-        return new SinglePassResult(classifications, matchedFlags, disabledLines, projection, diFieldTokenSpans);
+        return new SinglePassResult(classifications, matchedFlags, disabledLines, projection, diResult);
     }
 
     internal static (LineClassification Classification, LineRuleFlags MatchedFlags) ResolveLineClassification(
@@ -337,5 +337,5 @@ public sealed class CSharpLineAnalyzer : ISourceLineAnalyzer
         LineRuleFlags[] MatchedFlags,
         bool[] DisabledLines,
         LineTokenProjection Projection,
-        HashSet<TextSpan> DiFieldTokenSpans);
+        DiBoilerplateDetector.DiDetectionResult DiResult);
 }

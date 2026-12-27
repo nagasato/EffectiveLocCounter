@@ -8,13 +8,26 @@ namespace EffectiveLocCounter.Core.Analyzers.CSharp;
 
 /// <summary>
 /// #if / #elif / #else ブロック内の非アクティブブランチを条件式評価ベースで多パス解決する。
-/// ・最大8パスで未到達ブランチ（#elif・&& !SYM 等）を完全なASTで解析
-/// ・#if 外 readonly フィールドの DI 判定をパス間ORマージ
+/// ・最大8パスで未到達ブランチ（ネストした #if / #elif / #else・&& !SYM 等）を完全なASTで解析
+/// ・readonly フィールドおよび純粋 DI コンストラクタの判定をトークン TextSpan 粒度でパス間マージ
 /// ・#if false 等の到達不能ブランチは ParseTokens フォールバックで安全に分類
 /// </summary>
 internal static class PreprocessorBranchResolver
 {
     private const int MaxExtraAstPasses = 8;
+    private const int MaxSolverSearchSteps = 512;
+
+    private sealed class DirectiveFrame
+    {
+        public DirectiveFrame(ExpressionSyntax condition)
+        {
+            CurrentCondition = condition;
+        }
+
+        public List<ExpressionSyntax> PriorConditions { get; } = [];
+        public ExpressionSyntax? CurrentCondition { get; set; }
+        public bool IsUnreachableBranch { get; set; }
+    }
 
     public static (LineClassification[] Classifications, LineRuleFlags[] MatchedFlags) Resolve(
         SourceText sourceText,
@@ -34,8 +47,14 @@ internal static class PreprocessorBranchResolver
             return (finalClassifications, finalMatchedFlags);
         }
 
-        var candidateSymbolSets = BuildCandidateSymbolSets(primaryRoot);
-        var mergedDiFieldTokenSpans = new HashSet<TextSpan>();
+        var candidateSymbolSets = BuildCandidateSymbolSets(sourceText, primaryRoot, unresolved);
+        var mergedDiTokenSpans = new HashSet<TextSpan>();
+        var constructorObservations = new List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)>();
+        foreach (var analysis in primaryResult.DiResult.ConstructorAnalyses)
+        {
+            constructorObservations.Add((primaryResult.Projection, analysis));
+        }
+
         var resolvedProjections = new LineTokenProjection?[lineCount];
         var retainedProjections = new List<LineTokenProjection> { primaryResult.Projection };
         for (var i = 0; i < lineCount; i++)
@@ -82,35 +101,54 @@ internal static class PreprocessorBranchResolver
                 retainedProjections.Add(passResult.Projection);
             }
 
-            foreach (var tokenSpan in passResult.DiFieldTokenSpans)
+            foreach (var tokenSpan in passResult.DiResult.DiFieldTokenSpans)
             {
-                if (!primaryResult.DiFieldTokenSpans.Contains(tokenSpan))
+                if (!primaryResult.DiResult.DiFieldTokenSpans.Contains(tokenSpan))
                 {
-                    mergedDiFieldTokenSpans.Add(tokenSpan);
+                    mergedDiTokenSpans.Add(tokenSpan);
                 }
+            }
+
+            foreach (var analysis in passResult.DiResult.ConstructorAnalyses)
+            {
+                constructorObservations.Add((passResult.Projection, analysis));
             }
         }
 
-        // M-1: いずれかのパスで DI 判定された readonly フィールドを、各行を解決した射影へトークン単位で OR マージし再分類
-        if (options.ExcludeDiBoilerplate && mergedDiFieldTokenSpans.Count > 0)
+        // M-1: DI フィールドおよび純粋 DI コンストラクタの判定を、各行を解決した射影へトークン単位で反映し再分類
+        if (options.ExcludeDiBoilerplate)
         {
-            var affectedLines = new HashSet<int>();
-            foreach (var projection in retainedProjections)
-            {
-                affectedLines.Clear();
-                foreach (var span in mergedDiFieldTokenSpans)
-                {
-                    projection.MarkSpanExcludingAttributes(span, LineRuleFlags.DiBoilerplate, affectedLines);
-                }
+            var unmarksByProjection = CollectConstructorCrossPassAdjustments(constructorObservations, mergedDiTokenSpans);
 
-                foreach (var lineIdx in affectedLines)
+            if (mergedDiTokenSpans.Count > 0 || unmarksByProjection.Count > 0)
+            {
+                var affectedLines = new HashSet<int>();
+                foreach (var projection in retainedProjections)
                 {
-                    if (lineIdx >= 0 && lineIdx < lineCount &&
-                        ReferenceEquals(resolvedProjections[lineIdx], projection))
+                    affectedLines.Clear();
+
+                    if (unmarksByProjection.TryGetValue(projection, out var spansToUnmark))
                     {
-                        var (cls, flags) = CSharpLineAnalyzer.ResolveLineClassification(projection[lineIdx], options);
-                        finalClassifications[lineIdx] = cls;
-                        finalMatchedFlags[lineIdx] = flags;
+                        foreach (var span in spansToUnmark)
+                        {
+                            projection.UnmarkSpan(span, LineRuleFlags.DiBoilerplate, affectedLines);
+                        }
+                    }
+
+                    foreach (var span in mergedDiTokenSpans)
+                    {
+                        projection.MarkSpanExcludingAttributes(span, LineRuleFlags.DiBoilerplate, affectedLines);
+                    }
+
+                    foreach (var lineIdx in affectedLines)
+                    {
+                        if (lineIdx >= 0 && lineIdx < lineCount &&
+                            ReferenceEquals(resolvedProjections[lineIdx], projection))
+                        {
+                            var (cls, flags) = CSharpLineAnalyzer.ResolveLineClassification(projection[lineIdx], options);
+                            finalClassifications[lineIdx] = cls;
+                            finalMatchedFlags[lineIdx] = flags;
+                        }
                     }
                 }
             }
@@ -125,36 +163,130 @@ internal static class PreprocessorBranchResolver
         return (finalClassifications, finalMatchedFlags);
     }
 
-    private static List<IReadOnlyList<string>> BuildCandidateSymbolSets(SyntaxNode root)
+    private static Dictionary<LineTokenProjection, HashSet<TextSpan>> CollectConstructorCrossPassAdjustments(
+        List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)> observations,
+        HashSet<TextSpan> mergedDiTokenSpans)
     {
+        var unmarksByProjection = new Dictionary<LineTokenProjection, HashSet<TextSpan>>();
+        if (observations.Count == 0)
+        {
+            return unmarksByProjection;
+        }
+
+        var disqualifiedKeys = new HashSet<TextSpan>();
+        var groupedByIdentifier = new Dictionary<TextSpan, List<(LineTokenProjection Projection, DiBoilerplateDetector.ConstructorDiAnalysis Analysis)>>();
+
+        foreach (var obs in observations)
+        {
+            if (obs.Analysis.IsDisqualified)
+            {
+                disqualifiedKeys.Add(obs.Analysis.IdentifierSpan);
+                if (obs.Analysis.BodyAnchorSpan is TextSpan bodySpan)
+                {
+                    disqualifiedKeys.Add(bodySpan);
+                }
+            }
+
+            if (!groupedByIdentifier.TryGetValue(obs.Analysis.IdentifierSpan, out var group))
+            {
+                group = [];
+                groupedByIdentifier[obs.Analysis.IdentifierSpan] = group;
+            }
+            group.Add(obs);
+        }
+
+        foreach (var group in groupedByIdentifier.Values)
+        {
+            var isGroupDisqualified = false;
+            foreach (var (_, analysis) in group)
+            {
+                if (analysis.IsDisqualified ||
+                    disqualifiedKeys.Contains(analysis.IdentifierSpan) ||
+                    (analysis.BodyAnchorSpan is TextSpan b && disqualifiedKeys.Contains(b)))
+                {
+                    isGroupDisqualified = true;
+                    break;
+                }
+            }
+
+            if (isGroupDisqualified)
+            {
+                // いずれかのブランチで非DIロジックを持つコンストラクタが別パスで純粋DI扱いされていた場合、
+                // ヘッダ・括弧等の純粋DI専用トークンから DiBoilerplate を解除する
+                foreach (var (projection, analysis) in group)
+                {
+                    if (!analysis.IsPureDiInPass || analysis.StructuralOnlyTokenSpans.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    if (!unmarksByProjection.TryGetValue(projection, out var spans))
+                    {
+                        spans = [];
+                        unmarksByProjection[projection] = spans;
+                    }
+                    spans.UnionWith(analysis.StructuralOnlyTokenSpans);
+                }
+                continue;
+            }
+
+            var unionAllParams = new HashSet<string>(StringComparer.Ordinal);
+            var unionWiredParams = new HashSet<string>(StringComparer.Ordinal);
+            var allPassesAlreadyPureDi = true;
+
+            foreach (var (_, analysis) in group)
+            {
+                unionAllParams.UnionWith(analysis.AllParamNames);
+                unionWiredParams.UnionWith(analysis.WiredParamNames);
+                if (!analysis.IsPureDiInPass)
+                {
+                    allPassesAlreadyPureDi = false;
+                }
+            }
+
+            if (!allPassesAlreadyPureDi &&
+                unionAllParams.Count > 0 &&
+                unionAllParams.IsSubsetOf(unionWiredParams))
+            {
+                foreach (var (_, analysis) in group)
+                {
+                    mergedDiTokenSpans.UnionWith(analysis.AllTokenSpans);
+                }
+            }
+        }
+
+        return unmarksByProjection;
+    }
+
+    private static List<IReadOnlyList<string>> BuildCandidateSymbolSets(
+        SourceText sourceText,
+        SyntaxNode root,
+        bool[] unresolved)
+    {
+        var directives = new List<(int LineIndex, DirectiveTriviaSyntax Directive)>();
         var allSymbols = new HashSet<string>(StringComparer.Ordinal);
-        var positiveBranchSets = new List<HashSet<string>>();
 
         foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
         {
             if (!trivia.HasStructure) continue;
             var structure = trivia.GetStructure();
 
-            ExpressionSyntax? condition = structure switch
+            if (structure is IfDirectiveTriviaSyntax or ElifDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or EndIfDirectiveTriviaSyntax)
             {
-                IfDirectiveTriviaSyntax ifDir => ifDir.Condition,
-                ElifDirectiveTriviaSyntax elifDir => elifDir.Condition,
-                _ => null
-            };
+                var lineIndex = sourceText.Lines.GetLineFromPosition(trivia.SpanStart).LineNumber;
+                directives.Add((lineIndex, (DirectiveTriviaSyntax)structure));
 
-            if (condition is null) continue;
+                ExpressionSyntax? condition = structure switch
+                {
+                    IfDirectiveTriviaSyntax ifDir => ifDir.Condition,
+                    ElifDirectiveTriviaSyntax elifDir => elifDir.Condition,
+                    _ => null
+                };
 
-            foreach (var id in condition.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-            {
-                allSymbols.Add(id.Identifier.Text);
-            }
-
-            // 条件式を真にする肯定シンボル集合を抽出（例: DEBUG && !TRACE → { "DEBUG" }）
-            var positive = new HashSet<string>(StringComparer.Ordinal);
-            ExtractPositiveSymbols(condition, negated: false, positive);
-            if (positive.Count > 0)
-            {
-                positiveBranchSets.Add(positive);
+                if (condition is not null)
+                {
+                    CollectSymbols(condition, allSymbols);
+                }
             }
         }
 
@@ -172,19 +304,78 @@ internal static class PreprocessorBranchResolver
             }
         }
 
-        // 1. 各 #if / #elif ブランチの肯定シンボル集合（#if DEBUG && !TRACE や #elif NET8_0 を直接活性化）
-        foreach (var set in positiveBranchSets)
+        // 1. 親ディレクティブの条件スタック（現在条件=真・先行兄弟条件=偽）を加味して未解決ブランチのシンボル集合を生成
+        var stack = new List<DirectiveFrame>();
+        var lineCount = unresolved.Length;
+
+        for (var i = 0; i < directives.Count; i++)
         {
-            TryAdd(set);
+            var (lineIndex, directive) = directives[i];
+            switch (directive)
+            {
+                case IfDirectiveTriviaSyntax ifDir:
+                    stack.Add(new DirectiveFrame(ifDir.Condition));
+                    break;
+
+                case ElifDirectiveTriviaSyntax elifDir:
+                    if (stack.Count > 0)
+                    {
+                        var top = stack[^1];
+                        if (top.CurrentCondition is not null)
+                        {
+                            top.PriorConditions.Add(top.CurrentCondition);
+                        }
+                        else
+                        {
+                            top.IsUnreachableBranch = true;
+                        }
+                        top.CurrentCondition = elifDir.Condition;
+                    }
+                    break;
+
+                case ElseDirectiveTriviaSyntax:
+                    if (stack.Count > 0)
+                    {
+                        var top = stack[^1];
+                        if (top.CurrentCondition is not null)
+                        {
+                            top.PriorConditions.Add(top.CurrentCondition);
+                        }
+                        else
+                        {
+                            top.IsUnreachableBranch = true;
+                        }
+                        top.CurrentCondition = null;
+                    }
+                    break;
+
+                case EndIfDirectiveTriviaSyntax:
+                    if (stack.Count > 0)
+                    {
+                        stack.RemoveAt(stack.Count - 1);
+                    }
+                    break;
+            }
+
+            if (stack.Count == 0)
+            {
+                continue;
+            }
+
+            var nextLineIndex = i + 1 < directives.Count ? directives[i + 1].LineIndex : lineCount;
+            if (!HasUnresolvedLineInRange(unresolved, lineIndex + 1, nextLineIndex))
+            {
+                continue;
+            }
+
+            var solved = TrySolveStackConstraints(stack);
+            if (solved is not null && solved.Count > 0)
+            {
+                TryAdd(solved);
+            }
         }
 
-        // 2. 個別シンボル単体（#if NET10_0 ... #elif NET8_0 ... の各ブランチ活性化）
-        foreach (var sym in allSymbols)
-        {
-            TryAdd([sym]);
-        }
-
-        // 3. 全シンボル同時定義（ネストした #if A の内側の #if B 等を活性化）
+        // 2. フォールバック：全シンボル同時定義（複数独立 #if ブロック等向け）
         if (allSymbols.Count > 1)
         {
             TryAdd(allSymbols);
@@ -193,43 +384,281 @@ internal static class PreprocessorBranchResolver
         return result;
     }
 
-    private static void ExtractPositiveSymbols(ExpressionSyntax expr, bool negated, HashSet<string> positive)
+    private static bool HasUnresolvedLineInRange(bool[] unresolved, int startInclusive, int endExclusive)
+    {
+        var start = Math.Max(0, startInclusive);
+        var end = Math.Min(unresolved.Length, endExclusive);
+        for (var i = start; i < end; i++)
+        {
+            if (unresolved[i])
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static HashSet<string>? TrySolveStackConstraints(List<DirectiveFrame> stack)
+    {
+        var constraints = new List<(ExpressionSyntax Expr, bool Expected)>();
+        var symbolList = new List<string>();
+        var symbolSet = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var frame in stack)
+        {
+            if (frame.IsUnreachableBranch)
+            {
+                return null;
+            }
+
+            foreach (var prior in frame.PriorConditions)
+            {
+                constraints.Add((prior, false));
+                CollectSymbolsOrdered(prior, symbolList, symbolSet);
+            }
+
+            if (frame.CurrentCondition is not null)
+            {
+                constraints.Add((frame.CurrentCondition, true));
+                CollectSymbolsOrdered(frame.CurrentCondition, symbolList, symbolSet);
+            }
+        }
+
+        var emptySet = new HashSet<string>(StringComparer.Ordinal);
+        if (EvaluateAll(constraints, emptySet))
+        {
+            return emptySet;
+        }
+
+        var forcedTrue = new HashSet<string>(StringComparer.Ordinal);
+        var forcedFalse = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (expr, expected) in constraints)
+        {
+            if (!TryExtractForcedAssignments(expr, expected, forcedTrue, forcedFalse))
+            {
+                return null;
+            }
+        }
+
+        if (EvaluateAll(constraints, forcedTrue))
+        {
+            return forcedTrue;
+        }
+
+        var freeSymbols = new List<string>();
+        foreach (var sym in symbolList)
+        {
+            if (!forcedTrue.Contains(sym) && !forcedFalse.Contains(sym))
+            {
+                freeSymbols.Add(sym);
+            }
+        }
+
+        if (freeSymbols.Count == 0)
+        {
+            return null;
+        }
+
+        var working = new HashSet<string>(forcedTrue, StringComparer.Ordinal);
+        var remainingSteps = MaxSolverSearchSteps;
+        if (SearchSatisfyingAssignment(constraints, freeSymbols, 0, working, ref remainingSteps))
+        {
+            return working;
+        }
+
+        var allFreeTrue = new HashSet<string>(forcedTrue, StringComparer.Ordinal);
+        allFreeTrue.UnionWith(freeSymbols);
+        return EvaluateAll(constraints, allFreeTrue) ? allFreeTrue : null;
+    }
+
+    private static bool SearchSatisfyingAssignment(
+        List<(ExpressionSyntax Expr, bool Expected)> constraints,
+        List<string> freeSymbols,
+        int index,
+        HashSet<string> current,
+        ref int remainingSteps)
+    {
+        if (remainingSteps <= 0)
+        {
+            return false;
+        }
+
+        if (index == freeSymbols.Count)
+        {
+            remainingSteps--;
+            return EvaluateAll(constraints, current);
+        }
+
+        // 最小シンボル集合を優先するため、先に false を試行してから true を試行
+        if (SearchSatisfyingAssignment(constraints, freeSymbols, index + 1, current, ref remainingSteps))
+        {
+            return true;
+        }
+
+        if (remainingSteps <= 0)
+        {
+            return false;
+        }
+
+        var sym = freeSymbols[index];
+        current.Add(sym);
+        if (SearchSatisfyingAssignment(constraints, freeSymbols, index + 1, current, ref remainingSteps))
+        {
+            return true;
+        }
+        current.Remove(sym);
+        return false;
+    }
+
+    private static bool EvaluateAll(
+        List<(ExpressionSyntax Expr, bool Expected)> constraints,
+        HashSet<string> definedSymbols)
+    {
+        foreach (var (expr, expected) in constraints)
+        {
+            if (EvaluateCondition(expr, definedSymbols) != expected)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool EvaluateCondition(ExpressionSyntax expr, HashSet<string> definedSymbols) => expr switch
+    {
+        IdentifierNameSyntax id when !id.IsMissing && !string.IsNullOrEmpty(id.Identifier.Text) =>
+            definedSymbols.Contains(id.Identifier.Text),
+        LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.TrueLiteralExpression) => true,
+        LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.FalseLiteralExpression) => false,
+        ParenthesizedExpressionSyntax paren => EvaluateCondition(paren.Expression, definedSymbols),
+        PrefixUnaryExpressionSyntax unary when unary.IsKind(SyntaxKind.LogicalNotExpression) =>
+            !EvaluateCondition(unary.Operand, definedSymbols),
+        BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression) =>
+            EvaluateCondition(bin.Left, definedSymbols) && EvaluateCondition(bin.Right, definedSymbols),
+        BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalOrExpression) =>
+            EvaluateCondition(bin.Left, definedSymbols) || EvaluateCondition(bin.Right, definedSymbols),
+        BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.EqualsExpression) =>
+            EvaluateCondition(bin.Left, definedSymbols) == EvaluateCondition(bin.Right, definedSymbols),
+        BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.NotEqualsExpression) =>
+            EvaluateCondition(bin.Left, definedSymbols) != EvaluateCondition(bin.Right, definedSymbols),
+        _ => false
+    };
+
+    private static bool TryExtractForcedAssignments(
+        ExpressionSyntax expr,
+        bool expected,
+        HashSet<string> forcedTrue,
+        HashSet<string> forcedFalse)
     {
         switch (expr)
         {
-            case IdentifierNameSyntax id:
-                if (!negated)
+            case IdentifierNameSyntax id when !id.IsMissing && !string.IsNullOrEmpty(id.Identifier.Text):
+                var name = id.Identifier.Text;
+                if (expected)
                 {
-                    positive.Add(id.Identifier.Text);
+                    if (forcedFalse.Contains(name)) return false;
+                    forcedTrue.Add(name);
                 }
-                break;
+                else
+                {
+                    if (forcedTrue.Contains(name)) return false;
+                    forcedFalse.Add(name);
+                }
+                return true;
 
-            case PrefixUnaryExpressionSyntax unary when unary.IsKind(SyntaxKind.LogicalNotExpression):
-                ExtractPositiveSymbols(unary.Operand, !negated, positive);
-                break;
+            case LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.TrueLiteralExpression):
+                return expected;
+
+            case LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.FalseLiteralExpression):
+                return !expected;
 
             case ParenthesizedExpressionSyntax paren:
-                ExtractPositiveSymbols(paren.Expression, negated, positive);
-                break;
+                return TryExtractForcedAssignments(paren.Expression, expected, forcedTrue, forcedFalse);
 
-            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression) || bin.IsKind(SyntaxKind.LogicalOrExpression):
-                ExtractPositiveSymbols(bin.Left, negated, positive);
-                ExtractPositiveSymbols(bin.Right, negated, positive);
-                break;
+            case PrefixUnaryExpressionSyntax unary when unary.IsKind(SyntaxKind.LogicalNotExpression):
+                return TryExtractForcedAssignments(unary.Operand, !expected, forcedTrue, forcedFalse);
+
+            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression):
+                if (expected)
+                {
+                    return TryExtractForcedAssignments(bin.Left, true, forcedTrue, forcedFalse)
+                        && TryExtractForcedAssignments(bin.Right, true, forcedTrue, forcedFalse);
+                }
+                return true;
+
+            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalOrExpression):
+                if (!expected)
+                {
+                    return TryExtractForcedAssignments(bin.Left, false, forcedTrue, forcedFalse)
+                        && TryExtractForcedAssignments(bin.Right, false, forcedTrue, forcedFalse);
+                }
+                return true;
 
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.EqualsExpression):
-                if (bin.Left is IdentifierNameSyntax lId && bin.Right is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.TrueLiteralExpression })
+                if (TryGetBoolLiteral(bin.Right, out var eqRight))
                 {
-                    if (!negated) positive.Add(lId.Identifier.Text);
+                    return TryExtractForcedAssignments(bin.Left, expected ? eqRight : !eqRight, forcedTrue, forcedFalse);
                 }
-                break;
+                if (TryGetBoolLiteral(bin.Left, out var eqLeft))
+                {
+                    return TryExtractForcedAssignments(bin.Right, expected ? eqLeft : !eqLeft, forcedTrue, forcedFalse);
+                }
+                return true;
 
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.NotEqualsExpression):
-                if (bin.Left is IdentifierNameSyntax nlId && bin.Right is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.FalseLiteralExpression })
+                if (TryGetBoolLiteral(bin.Right, out var neRight))
                 {
-                    if (!negated) positive.Add(nlId.Identifier.Text);
+                    return TryExtractForcedAssignments(bin.Left, expected ? !neRight : neRight, forcedTrue, forcedFalse);
                 }
-                break;
+                if (TryGetBoolLiteral(bin.Left, out var neLeft))
+                {
+                    return TryExtractForcedAssignments(bin.Right, expected ? !neLeft : neLeft, forcedTrue, forcedFalse);
+                }
+                return true;
+
+            default:
+                return true;
+        }
+    }
+
+    private static bool TryGetBoolLiteral(ExpressionSyntax expr, out bool value)
+    {
+        if (expr is LiteralExpressionSyntax lit)
+        {
+            if (lit.IsKind(SyntaxKind.TrueLiteralExpression))
+            {
+                value = true;
+                return true;
+            }
+            if (lit.IsKind(SyntaxKind.FalseLiteralExpression))
+            {
+                value = false;
+                return true;
+            }
+        }
+        value = false;
+        return false;
+    }
+
+    private static void CollectSymbols(ExpressionSyntax expr, HashSet<string> target)
+    {
+        foreach (var id in expr.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            if (!id.IsMissing && !string.IsNullOrEmpty(id.Identifier.Text))
+            {
+                target.Add(id.Identifier.Text);
+            }
+        }
+    }
+
+    private static void CollectSymbolsOrdered(ExpressionSyntax expr, List<string> ordered, HashSet<string> seen)
+    {
+        foreach (var id in expr.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            if (!id.IsMissing && !string.IsNullOrEmpty(id.Identifier.Text) && seen.Add(id.Identifier.Text))
+            {
+                ordered.Add(id.Identifier.Text);
+            }
         }
     }
 
