@@ -709,4 +709,43 @@ public sealed class PreprocessorTests
         Assert.Equal(LineClassification.AutoProperty, result.LineDetails![3].PrimaryClassification);
         Assert.Equal(1, result.EffectiveLines); // class のみ
     }
+
+    [Fact]
+    public void ConditionalDefineInsideIfBlock_StillCollectsFollowingUnresolvedSection()
+    {
+        var code = """
+            #if DEBUG
+            #define LOCAL
+            public class ConditionalDefineSample
+            {
+                public string Name { get; set; }
+            }
+            #endif
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(1, result.EffectiveLines); // class のみ
+    }
+
+    [Fact]
+    public void LargeElifChain_SkipsExpensiveRankingAndResolvesFirstEightBranchesWithAst()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("public class LargeChain");
+        sb.AppendLine("{");
+        for (var i = 1; i <= 120; i++)
+        {
+            sb.AppendLine(i == 1 ? $"#if SYM_{i}" : $"#elif SYM_{i}");
+            sb.AppendLine($"    public string P{i} {{ get; set; }}");
+        }
+        sb.AppendLine("#else");
+        sb.AppendLine("    public string Fallback { get; set; }");
+        sb.AppendLine("#endif");
+        sb.AppendLine("}");
+
+        var result = Analyze(sb.ToString());
+        // プライマリ（#else）＋先頭8ブランチの自動プロパティが完全ASTで除外される
+        Assert.Equal(9, result.Breakdown.AutoPropertyLines);
+    }
 }

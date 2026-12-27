@@ -16,6 +16,7 @@ internal static class PreprocessorBranchResolver
 {
     private const int MaxExtraAstPasses = 8;
     private const int MaxSolverSearchSteps = 512;
+    private const int MaxRankingConditionEvaluations = 4096;
 
     private sealed class DirectiveFrame
     {
@@ -407,7 +408,7 @@ internal static class PreprocessorBranchResolver
                         sourceDefined.Add(defDir.Name.Text);
                         sourceUndefined.Remove(defDir.Name.Text);
                     }
-                    continue;
+                    break;
 
                 case UndefDirectiveTriviaSyntax undefDir when stack.Count == 0:
                     if (!undefDir.Name.IsMissing && !string.IsNullOrEmpty(undefDir.Name.Text))
@@ -415,11 +416,11 @@ internal static class PreprocessorBranchResolver
                         sourceUndefined.Add(undefDir.Name.Text);
                         sourceDefined.Remove(undefDir.Name.Text);
                     }
-                    continue;
+                    break;
 
                 case DefineDirectiveTriviaSyntax:
                 case UndefDirectiveTriviaSyntax:
-                    continue;
+                    break;
 
                 case IfDirectiveTriviaSyntax ifDir:
                     stack.Add(new DirectiveFrame(ifDir.Condition));
@@ -528,7 +529,17 @@ internal static class PreprocessorBranchResolver
         }
 
         // 4. 同時に活性化する未解決区間数が多い候補を優先（同点は生成順を維持）
-        if (rawCandidates.Count <= 1 || unresolvedBranches.Count <= 1)
+        // 大規模ファイルの O(n³) 評価を避けるため、見積もり条件評価回数が予算を超える場合は生成順をそのまま使用
+        long totalBranchConstraints = 0;
+        foreach (var branch in unresolvedBranches)
+        {
+            totalBranchConstraints += branch.Constraints.Count;
+        }
+
+        if (rawCandidates.Count <= 1 ||
+            unresolvedBranches.Count <= 1 ||
+            totalBranchConstraints > MaxRankingConditionEvaluations ||
+            (long)rawCandidates.Count * totalBranchConstraints > MaxRankingConditionEvaluations)
         {
             return (rawCandidates.Cast<IReadOnlyList<string>>().ToList(), solverBudgetExceeded);
         }
