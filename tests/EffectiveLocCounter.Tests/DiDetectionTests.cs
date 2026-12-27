@@ -557,4 +557,161 @@ public sealed class DiDetectionTests
         Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![7].PrimaryClassification);
         Assert.False(attrOn.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
     }
+
+    [Fact]
+    public void DiRegistrationChains_ExcludesBuilderChainsStartingWithKnownDiMethod()
+    {
+        var code = """
+            public static class Startup
+            {
+                public static void Register(IServiceCollection services, WebApplicationBuilder builder, IConfiguration config, string url)
+                {
+                    services.AddOptions<MyOpt>().Bind(config).ValidateDataAnnotations().ValidateOnStart();
+                    services.AddAuthentication().AddJwtBearer(o => o.Authority = "https://auth.example.com");
+                    services.AddHttpClient<IMyClient, MyClient>().ConfigureHttpClient(c => c.BaseAddress = new Uri(url)).AddStandardResilienceHandler();
+                    builder.Services
+                        .AddOptions<MyOpt>()
+                        .BindConfiguration("MyOpt")
+                        .ValidateDataAnnotations()
+                        .ValidateOnStart();
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        for (var i = 4; i <= 11; i++)
+        {
+            Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![i].PrimaryClassification);
+        }
+        Assert.Equal(8, result.Breakdown.DiBoilerplateLines);
+        Assert.Equal(2, result.EffectiveLines); // class + method headers
+
+        // ExcludeDiRegistrations = false ならチェーン全体が Logic として残る
+        var regOff = Analyze(code, new AnalysisOptions { ExcludeDiRegistrations = false });
+        Assert.Equal(0, regOff.Breakdown.DiBoilerplateLines);
+        for (var i = 4; i <= 11; i++)
+        {
+            Assert.Equal(LineClassification.Logic, regOff.LineDetails![i].PrimaryClassification);
+        }
+    }
+
+    [Fact]
+    public void DiRegistrationChains_BlockLambdaAndAnonymousMethodBodiesRemainLogic()
+    {
+        var code = """
+            public static class Startup
+            {
+                public static void Register(IServiceCollection services, IConfiguration config)
+                {
+                    services.AddAuthentication().AddJwtBearer(o =>
+                    {
+                        var authority = config["Auth:Authority"];
+                        o.Authority = authority;
+                    });
+                    services.AddHttpClient<IMyClient, MyClient>()
+                        .ConfigureHttpClient(c =>
+                        {
+                            var timeout = TimeSpan.FromSeconds(30);
+                            c.Timeout = timeout;
+                        })
+                        .AddStandardResilienceHandler();
+                    services.AddOptions<MyOpt>()
+                        .Configure(delegate (MyOpt o)
+                        {
+                            o.Enabled = true;
+                        })
+                        .ValidateOnStart();
+                    services.AddHttpClient<IMyClient, MyClient>()
+                        .ConfigureHttpClient(c =>
+                        {
+                            c.MaxResponseContentBufferSize = 1024;
+                        })
+                        .Services
+                        .AddScoped<IOrderRepository, OrderRepository>();
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        // AddAuthentication().AddJwtBearer(...)
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[7].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[8].PrimaryClassification);
+
+        // AddHttpClient().ConfigureHttpClient(...).AddStandardResilienceHandler()
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[9].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[10].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[11].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[12].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[13].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[14].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[15].PrimaryClassification);
+
+        // AddOptions().Configure(delegate ...).ValidateOnStart()
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[16].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[17].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[18].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[19].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[20].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[21].PrimaryClassification);
+
+        // .Services を挟んだ後続チェーンでも前段ブロックラムダ内部は Logic 保護
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[22].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[23].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[24].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[25].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[26].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[27].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[28].PrimaryClassification);
+    }
+
+    [Fact]
+    public void DiRegistrationChains_NonDiRootOrNonDiReceiverRemainsLogic()
+    {
+        var code = """
+            public static class Startup
+            {
+                public static void Register(IServiceCollection services, WebApplicationBuilder builder, CustomBuilder otherBuilder, IConfiguration config)
+                {
+                    services.BuildServiceProvider().GetRequiredService<IOrderRepository>().Save();
+                    services.Where(d => d.Lifetime == ServiceLifetime.Singleton).ToList();
+                    services.CustomExtension().AddScoped<IOrderRepository, OrderRepository>();
+                    otherBuilder.AddOptions<MyOpt>().Bind(config).ValidateOnStart();
+                    builder.Services.CustomSetup().ValidateOnStart();
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(0, result.Breakdown.DiBoilerplateLines);
+        for (var i = 4; i <= 8; i++)
+        {
+            Assert.Equal(LineClassification.Logic, result.LineDetails![i].PrimaryClassification);
+        }
+    }
+
+    [Fact]
+    public void DiRegistrationChains_ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesInChainedLambda()
+    {
+        var code = """
+            public static class Startup
+            {
+                public static void Register(IServiceCollection services, Uri uri)
+                {
+                    services.AddHttpClient<IMyClient, MyClient>()
+                        .ConfigureHttpClient([MyAttr] (HttpClient c) => c.BaseAddress = uri);
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);
+
+        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[5].PrimaryClassification);
+    }
 }

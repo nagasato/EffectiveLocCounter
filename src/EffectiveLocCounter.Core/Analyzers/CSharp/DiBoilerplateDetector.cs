@@ -410,42 +410,35 @@ internal static class DiBoilerplateDetector
             return;
         }
 
-        var chainInvocations = new List<InvocationExpressionSyntax>();
+        string? rootMethodName = null;
         ExpressionSyntax cur = topInvocation;
 
         while (cur is InvocationExpressionSyntax inv && inv.Expression is MemberAccessExpressionSyntax ma)
         {
-            var methodName = ma.Name.Identifier.Text;
-            if (!DiRegistrationMethodNames.Contains(methodName))
-            {
-                return;
-            }
-            chainInvocations.Add(inv);
+            rootMethodName = ma.Name.Identifier.Text;
             cur = ma.Expression;
         }
 
-        if (chainInvocations.Count == 0 || !IsServiceCollectionReceiver(cur))
+        // チェーン起点（レシーバ直後のメソッド呼び出し）が既知のDI登録メソッドであれば、
+        // 後続のビルダー設定チェーン呼び出しもDI登録として扱う
+        if (rootMethodName is null ||
+            !DiRegistrationMethodNames.Contains(rootMethodName) ||
+            !IsServiceCollectionReceiver(cur))
         {
             return;
         }
 
-        // M-2: 複数文ブロックラムダ { ... } 内部のステートメントは保護し、外側呼び出し＋単一式ラムダのみDI登録として除外
+        // M-2: ブロックラムダ / 匿名メソッド { ... } 内部のステートメントは保護し、外側呼び出し＋単一式ラムダのみDI登録として除外
         var protectedTokens = new HashSet<TextSpan>();
-        foreach (var inv in chainInvocations)
+        foreach (var anonFunc in topInvocation.DescendantNodes().OfType<AnonymousFunctionExpressionSyntax>())
         {
-            foreach (var arg in inv.ArgumentList.Arguments)
+            if (anonFunc.Block is not null)
             {
-                foreach (var lambda in arg.Expression.DescendantNodesAndSelf().OfType<LambdaExpressionSyntax>())
+                foreach (var stmt in anonFunc.Block.Statements)
                 {
-                    if (lambda.Block is not null)
+                    foreach (var token in stmt.DescendantTokens(descendIntoTrivia: false))
                     {
-                        foreach (var stmt in lambda.Block.Statements)
-                        {
-                            foreach (var token in stmt.DescendantTokens(descendIntoTrivia: false))
-                            {
-                                protectedTokens.Add(token.Span);
-                            }
-                        }
+                        protectedTokens.Add(token.Span);
                     }
                 }
             }
