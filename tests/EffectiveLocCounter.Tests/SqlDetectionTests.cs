@@ -1138,4 +1138,146 @@ public sealed class SqlDetectionTests
         Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);
         Assert.Equal(LineClassification.Logic, result.LineDetails[7].PrimaryClassification);
     }
+
+    [Fact]
+    public void StringBuilder_MixedAppendBeforeClearChain_ProtectsPreClearLogAndTracksPostClearSql()
+    {
+        var code = """
+            public class Repo
+            {
+                public void Run()
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine("log1")
+                      .AppendLine("log2")
+                      .Clear()
+                      .AppendLine("SELECT Id")
+                      .AppendLine("FROM Users");
+                    sb.AppendLine("WHERE Active = 1");
+                    sb.AppendLine("ORDER BY Id");
+                    Execute(sb.ToString());
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        // Append 後に Clear を含む混合チェーン自体は圧縮せず、Clear 前ログ行 (log1, log2) を Logic として保護する
+        Assert.Equal(LineClassification.Logic, result.LineDetails![4].PrimaryClassification);  // var sb
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);   // sb.AppendLine("log1")
+        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);   // .AppendLine("log2")
+        Assert.Equal(LineClassification.Logic, result.LineDetails[7].PrimaryClassification);   // .Clear()
+        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);   // .AppendLine("SELECT Id")
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);   // .AppendLine("FROM Users");
+
+        // 混合チェーンの Clear 後に確立された SQL ライフタイムに続く後続ステートメントは正しく SQL 圧縮されること
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[10].PrimaryClassification); // WHERE Active = 1
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[11].PrimaryClassification);     // ORDER BY Id
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(1, result.Breakdown.SqlCompressedLines);
+    }
+
+    [Fact]
+    public void StringBuilder_ThisFieldVsShadowingLocal_ResolvedSeparatelyWhileUnshadowedFieldShared()
+    {
+        var code = """
+            public class Repo
+            {
+                private StringBuilder sb = new();
+                private StringBuilder _shared = new();
+
+                public void ShadowedByLocal()
+                {
+                    var sb = new StringBuilder();
+                    this.sb = new StringBuilder("SELECT Id FROM Users");
+                    sb.AppendLine("a,b");
+                    sb.AppendLine("1,2");
+                    Log(sb.ToString());
+                }
+
+                public void UnshadowedFieldShared()
+                {
+                    this._shared.AppendLine("SELECT Id");
+                    _shared.AppendLine("FROM Users");
+                    Execute(_shared.ToString());
+
+                    this._shared.Clear();
+                    _shared.AppendLine("Log 1");
+                    _shared.AppendLine("Log 2");
+                    Log(_shared.ToString());
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+
+        // ShadowedByLocal: this.sb への SQL 再代入が同名ローカル sb の CSV Append を汚染しないこと
+        Assert.Equal(LineClassification.Logic, result.LineDetails![7].PrimaryClassification);  // var sb = new StringBuilder();
+        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);   // this.sb = new StringBuilder(...);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);   // sb.AppendLine("a,b");
+        Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);  // sb.AppendLine("1,2");
+
+        // UnshadowedFieldShared: シャドーイングなしなら this._shared と _shared は同一フィールドライフタイムを共有
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[16].PrimaryClassification); // this._shared.AppendLine("SELECT Id");
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[17].PrimaryClassification);     // _shared.AppendLine("FROM Users");
+        Assert.Equal(LineClassification.Logic, result.LineDetails[20].PrimaryClassification);             // this._shared.Clear();
+        Assert.Equal(LineClassification.Logic, result.LineDetails[21].PrimaryClassification);             // _shared.AppendLine("Log 1");
+        Assert.Equal(LineClassification.Logic, result.LineDetails[22].PrimaryClassification);             // _shared.AppendLine("Log 2");
+
+        Assert.Equal(1, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(1, result.Breakdown.SqlCompressedLines);
+    }
+
+    [Fact]
+    public void StringBuilder_UnconditionalBlockClearAndReassignment_PropagatesWhileConditionalIsolated()
+    {
+        var code = """
+            public class Repo
+            {
+                public void ResetInBareAndUsingBlocks()
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine("SELECT Id");
+                    sb.AppendLine("FROM Users");
+                    {
+                        Execute(sb.ToString());
+                        sb.Clear();
+                    }
+                    sb.AppendLine("Log 1");
+                    sb.AppendLine("Log 2");
+                    Log(sb.ToString());
+
+                    var sb2 = new StringBuilder();
+                    sb2.AppendLine("SELECT Name");
+                    sb2.AppendLine("FROM Orders");
+                    using (var conn = Open())
+                    {
+                        Execute(conn, sb2.ToString());
+                        sb2 = new StringBuilder();
+                    }
+                    sb2.AppendLine("Summary 1");
+                    sb2.AppendLine("Summary 2");
+                    Log(sb2.ToString());
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+
+        // sb: 無条件ブロック { sb.Clear(); } のリセットがブロック外へ引き継がれ、後続ログは Logic のまま
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails![4].PrimaryClassification); // var sb
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[5].PrimaryClassification);      // SELECT Id
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[6].PrimaryClassification);      // FROM Users
+        Assert.Equal(LineClassification.Logic, result.LineDetails[11].PrimaryClassification);             // Log 1
+        Assert.Equal(LineClassification.Logic, result.LineDetails[12].PrimaryClassification);             // Log 2
+
+        // sb2: 無条件 using ブロック内の再代入がブロック外へ引き継がれ、後続サマリは Logic のまま
+        Assert.Equal(LineClassification.SqlRepresentative, result.LineDetails[15].PrimaryClassification); // var sb2
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[16].PrimaryClassification);     // SELECT Name
+        Assert.Equal(LineClassification.SqlCompressed, result.LineDetails[17].PrimaryClassification);     // FROM Orders
+        Assert.Equal(LineClassification.Logic, result.LineDetails[23].PrimaryClassification);             // Summary 1
+        Assert.Equal(LineClassification.Logic, result.LineDetails[24].PrimaryClassification);             // Summary 2
+
+        Assert.Equal(2, result.Breakdown.SqlRepresentativeLines);
+        Assert.Equal(4, result.Breakdown.SqlCompressedLines);
+    }
 }

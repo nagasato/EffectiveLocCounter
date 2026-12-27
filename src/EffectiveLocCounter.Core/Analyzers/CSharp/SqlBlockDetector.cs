@@ -590,13 +590,20 @@ internal static class SqlBlockDetector
 
     private readonly record struct BuilderChainOp(bool IsClear, string Text);
 
+    private sealed class ScopeFrame(bool isolatesOuterReset)
+    {
+        public bool IsolatesOuterReset { get; } = isolatesOuterReset;
+        public Dictionary<string, BuilderLifetime> Locals { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, BuilderLifetime> Fields { get; } = new(StringComparer.Ordinal);
+    }
+
     /// <summary>
     /// レキシカルスコープおよび Clear() / 再代入によるライフタイム区間単位で
     /// StringBuilder の蓄積テキストと対応ステートメントを収集する。
     /// </summary>
     private sealed class StringBuilderScopeCollector
     {
-        private readonly List<Dictionary<string, BuilderLifetime>> _frames = [];
+        private readonly List<ScopeFrame> _frames = [];
 
         public List<BuilderLifetime> AllLifetimes { get; } = [];
         public Dictionary<StatementSyntax, BuilderLifetime> BuilderInitStatements { get; } = [];
@@ -605,7 +612,7 @@ internal static class SqlBlockDetector
 
         public void Collect(SyntaxNode scope)
         {
-            PushFrame();
+            PushFrame(isolatesOuterReset: true);
 
             switch (scope.Parent)
             {
@@ -638,23 +645,50 @@ internal static class SqlBlockDetector
             PopFrame();
         }
 
-        private void PushFrame() => _frames.Add(new Dictionary<string, BuilderLifetime>(StringComparer.Ordinal));
+        private void PushFrame(bool isolatesOuterReset) => _frames.Add(new ScopeFrame(isolatesOuterReset));
 
         private void PopFrame() => _frames.RemoveAt(_frames.Count - 1);
 
-        private BuilderLifetime DeclareInCurrentFrame(string name, bool isKnownStringBuilder)
+        private static Dictionary<string, BuilderLifetime> GetMap(ScopeFrame frame, bool useFieldMap)
+            => useFieldMap ? frame.Fields : frame.Locals;
+
+        private BuilderLifetime DeclareLocal(string name, bool isKnownStringBuilder)
         {
             var lifetime = new BuilderLifetime(isKnownStringBuilder);
             AllLifetimes.Add(lifetime);
-            _frames[^1][name] = lifetime;
+            _frames[^1].Locals[name] = lifetime;
             return lifetime;
         }
 
-        private bool TryResolve(string name, out BuilderLifetime? lifetime)
+        private bool HasLocal(string name)
         {
             for (var i = _frames.Count - 1; i >= 0; i--)
             {
-                if (_frames[i].TryGetValue(name, out lifetime))
+                if (_frames[i].Locals.ContainsKey(name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryResolve(string name, bool isThisQualified, out BuilderLifetime? lifetime)
+        {
+            if (!isThisQualified)
+            {
+                for (var i = _frames.Count - 1; i >= 0; i--)
+                {
+                    if (_frames[i].Locals.TryGetValue(name, out lifetime))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            for (var i = _frames.Count - 1; i >= 0; i--)
+            {
+                if (_frames[i].Fields.TryGetValue(name, out lifetime))
                 {
                     return true;
                 }
@@ -664,17 +698,34 @@ internal static class SqlBlockDetector
             return false;
         }
 
-        private BuilderLifetime ResolveOrCreateInRoot(string name)
+        private BuilderLifetime ResolveOrCreate(string name, bool isThisQualified)
         {
-            if (TryResolve(name, out var existing) && existing is not null)
+            if (TryResolve(name, isThisQualified, out var existing) && existing is not null)
             {
                 return existing;
             }
 
-            // フィールド等の未宣言レシーバはルートフレームに登録
+            // フィールド等の未宣言レシーバはルートフレームの Fields に登録
             var lifetime = new BuilderLifetime(isKnownStringBuilder: false);
             AllLifetimes.Add(lifetime);
-            _frames[0][name] = lifetime;
+            _frames[0].Fields[name] = lifetime;
+            return lifetime;
+        }
+
+        private BuilderLifetime ResetReceiver(string name, bool isThisQualified, bool isKnownStringBuilder)
+        {
+            var useFieldMap = isThisQualified || !HasLocal(name);
+            var cur = _frames.Count - 1;
+            while (cur > 0 &&
+                   !GetMap(_frames[cur], useFieldMap).ContainsKey(name) &&
+                   !_frames[cur].IsolatesOuterReset)
+            {
+                cur--;
+            }
+
+            var lifetime = new BuilderLifetime(isKnownStringBuilder);
+            AllLifetimes.Add(lifetime);
+            GetMap(_frames[cur], useFieldMap)[name] = lifetime;
             return lifetime;
         }
 
@@ -682,7 +733,7 @@ internal static class SqlBlockDetector
         {
             foreach (var param in parameterList.Parameters)
             {
-                DeclareInCurrentFrame(param.Identifier.Text, IsStringBuilderType(param.Type));
+                DeclareLocal(param.Identifier.Text, IsStringBuilderType(param.Type));
             }
         }
 
@@ -695,19 +746,43 @@ internal static class SqlBlockDetector
                 {
                     VisitNestedAnonymousFunctions(variable.Initializer.Value);
                 }
-                DeclareInCurrentFrame(variable.Identifier.Text, isDeclaredSb);
+                DeclareLocal(variable.Identifier.Text, isDeclaredSb);
             }
         }
 
-        private void VisitEmbeddedStatement(StatementSyntax stmt)
+        private void VisitBlock(BlockSyntax block, bool isolatesOuterReset)
         {
-            if (stmt is BlockSyntax)
+            PushFrame(isolatesOuterReset);
+            StatementLists.Add(block.Statements);
+            foreach (var s in block.Statements)
             {
-                VisitStatement(stmt);
+                VisitStatement(s);
+            }
+            PopFrame();
+        }
+
+        private void VisitIsolatedStatement(StatementSyntax stmt)
+        {
+            if (stmt is BlockSyntax block)
+            {
+                VisitBlock(block, isolatesOuterReset: true);
                 return;
             }
 
-            PushFrame();
+            PushFrame(isolatesOuterReset: true);
+            VisitStatement(stmt);
+            PopFrame();
+        }
+
+        private void VisitUnconditionalStatement(StatementSyntax stmt)
+        {
+            if (stmt is BlockSyntax block)
+            {
+                VisitBlock(block, isolatesOuterReset: false);
+                return;
+            }
+
+            PushFrame(isolatesOuterReset: false);
             VisitStatement(stmt);
             PopFrame();
         }
@@ -721,13 +796,8 @@ internal static class SqlBlockDetector
                     return;
 
                 case BlockSyntax block:
-                    PushFrame();
-                    StatementLists.Add(block.Statements);
-                    foreach (var s in block.Statements)
-                    {
-                        VisitStatement(s);
-                    }
-                    PopFrame();
+                    // 文列内の無条件ブロックは外側リセットを親スコープへ伝播する
+                    VisitBlock(block, isolatesOuterReset: false);
                     return;
 
                 case LocalDeclarationStatementSyntax localDecl:
@@ -745,7 +815,7 @@ internal static class SqlBlockDetector
                             allowImplicit: isDeclaredSb,
                             out var initialText);
 
-                        var lifetime = DeclareInCurrentFrame(variable.Identifier.Text, isSbCreation || isDeclaredSb);
+                        var lifetime = DeclareLocal(variable.Identifier.Text, isSbCreation || isDeclaredSb);
                         if (isSbCreation)
                         {
                             if (!string.IsNullOrEmpty(initialText))
@@ -767,10 +837,10 @@ internal static class SqlBlockDetector
 
                 case IfStatementSyntax ifStmt:
                     VisitNestedAnonymousFunctions(ifStmt.Condition);
-                    VisitEmbeddedStatement(ifStmt.Statement);
+                    VisitIsolatedStatement(ifStmt.Statement);
                     if (ifStmt.Else is not null)
                     {
-                        VisitEmbeddedStatement(ifStmt.Else.Statement);
+                        VisitIsolatedStatement(ifStmt.Else.Statement);
                     }
                     return;
 
@@ -778,7 +848,7 @@ internal static class SqlBlockDetector
                     VisitNestedAnonymousFunctions(switchStmt.Expression);
                     foreach (var section in switchStmt.Sections)
                     {
-                        PushFrame();
+                        PushFrame(isolatesOuterReset: true);
                         StatementLists.Add(section.Statements);
                         foreach (var s in section.Statements)
                         {
@@ -789,29 +859,29 @@ internal static class SqlBlockDetector
                     return;
 
                 case TryStatementSyntax tryStmt:
-                    VisitStatement(tryStmt.Block);
+                    VisitBlock(tryStmt.Block, isolatesOuterReset: true);
                     foreach (var catchClause in tryStmt.Catches)
                     {
-                        PushFrame();
+                        PushFrame(isolatesOuterReset: true);
                         if (catchClause.Declaration is { Identifier.Text.Length: > 0 } decl)
                         {
-                            DeclareInCurrentFrame(decl.Identifier.Text, isKnownStringBuilder: false);
+                            DeclareLocal(decl.Identifier.Text, isKnownStringBuilder: false);
                         }
                         if (catchClause.Filter is not null)
                         {
                             VisitNestedAnonymousFunctions(catchClause.Filter.FilterExpression);
                         }
-                        VisitStatement(catchClause.Block);
+                        VisitBlock(catchClause.Block, isolatesOuterReset: false);
                         PopFrame();
                     }
                     if (tryStmt.Finally is not null)
                     {
-                        VisitStatement(tryStmt.Finally.Block);
+                        VisitBlock(tryStmt.Finally.Block, isolatesOuterReset: false);
                     }
                     return;
 
                 case ForStatementSyntax forStmt:
-                    PushFrame();
+                    PushFrame(isolatesOuterReset: true);
                     if (forStmt.Declaration is not null)
                     {
                         BindVariableDeclaration(forStmt.Declaration);
@@ -834,31 +904,31 @@ internal static class SqlBlockDetector
 
                 case ForEachStatementSyntax forEachStmt:
                     VisitNestedAnonymousFunctions(forEachStmt.Expression);
-                    PushFrame();
-                    DeclareInCurrentFrame(forEachStmt.Identifier.Text, IsStringBuilderType(forEachStmt.Type));
+                    PushFrame(isolatesOuterReset: true);
+                    DeclareLocal(forEachStmt.Identifier.Text, IsStringBuilderType(forEachStmt.Type));
                     VisitStatement(forEachStmt.Statement);
                     PopFrame();
                     return;
 
                 case ForEachVariableStatementSyntax forEachVarStmt:
                     VisitNestedAnonymousFunctions(forEachVarStmt.Expression);
-                    PushFrame();
+                    PushFrame(isolatesOuterReset: true);
                     VisitStatement(forEachVarStmt.Statement);
                     PopFrame();
                     return;
 
                 case WhileStatementSyntax whileStmt:
                     VisitNestedAnonymousFunctions(whileStmt.Condition);
-                    VisitEmbeddedStatement(whileStmt.Statement);
+                    VisitIsolatedStatement(whileStmt.Statement);
                     return;
 
                 case DoStatementSyntax doStmt:
-                    VisitEmbeddedStatement(doStmt.Statement);
+                    VisitIsolatedStatement(doStmt.Statement);
                     VisitNestedAnonymousFunctions(doStmt.Condition);
                     return;
 
                 case UsingStatementSyntax usingStmt:
-                    PushFrame();
+                    PushFrame(isolatesOuterReset: false);
                     if (usingStmt.Declaration is not null)
                     {
                         BindVariableDeclaration(usingStmt.Declaration);
@@ -872,7 +942,7 @@ internal static class SqlBlockDetector
                     return;
 
                 case FixedStatementSyntax fixedStmt:
-                    PushFrame();
+                    PushFrame(isolatesOuterReset: false);
                     BindVariableDeclaration(fixedStmt.Declaration);
                     VisitStatement(fixedStmt.Statement);
                     PopFrame();
@@ -880,15 +950,15 @@ internal static class SqlBlockDetector
 
                 case LockStatementSyntax lockStmt:
                     VisitNestedAnonymousFunctions(lockStmt.Expression);
-                    VisitEmbeddedStatement(lockStmt.Statement);
+                    VisitUnconditionalStatement(lockStmt.Statement);
                     return;
 
                 case CheckedStatementSyntax checkedStmt:
-                    VisitStatement(checkedStmt.Block);
+                    VisitBlock(checkedStmt.Block, isolatesOuterReset: false);
                     return;
 
                 case UnsafeStatementSyntax unsafeStmt:
-                    VisitStatement(unsafeStmt.Block);
+                    VisitBlock(unsafeStmt.Block, isolatesOuterReset: false);
                     return;
 
                 case LabeledStatementSyntax labeledStmt:
@@ -905,12 +975,12 @@ internal static class SqlBlockDetector
         {
             if (exprStmt.Expression is AssignmentExpressionSyntax assign &&
                 assign.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
-                TryGetReceiverName(assign.Left, out var assignedName))
+                TryGetReceiverName(assign.Left, out var assignedName, out var assignedIsThis))
             {
                 VisitNestedAnonymousFunctions(assign.Right);
-                var wasKnownSb = TryResolve(assignedName, out var existing) && existing is { IsKnownStringBuilder: true };
+                var wasKnownSb = TryResolve(assignedName, assignedIsThis, out var existing) && existing is { IsKnownStringBuilder: true };
                 var isSbCreation = IsStringBuilderCreation(assign.Right, allowImplicit: wasKnownSb, out var initialText);
-                var lifetime = DeclareInCurrentFrame(assignedName, isSbCreation || wasKnownSb);
+                var lifetime = ResetReceiver(assignedName, assignedIsThis, isKnownStringBuilder: isSbCreation || wasKnownSb);
                 if (isSbCreation)
                 {
                     if (!string.IsNullOrEmpty(initialText))
@@ -922,30 +992,38 @@ internal static class SqlBlockDetector
                 return;
             }
 
-            if (TryParseStringBuilderChain(exprStmt.Expression, out var receiverName, out var ops))
+            if (TryParseStringBuilderChain(exprStmt.Expression, out var receiverName, out var receiverIsThis, out var ops))
             {
                 VisitNestedAnonymousFunctions(exprStmt.Expression);
+                var sawAppend = false;
+                var hasAppendBeforeClear = false;
                 BuilderLifetime? activeAppendLifetime = null;
                 foreach (var op in ops)
                 {
                     if (op.IsClear)
                     {
-                        var wasKnownSb = TryResolve(receiverName, out var existing) && existing is { IsKnownStringBuilder: true };
-                        DeclareInCurrentFrame(receiverName, isKnownStringBuilder: wasKnownSb);
+                        if (sawAppend)
+                        {
+                            hasAppendBeforeClear = true;
+                        }
+                        var wasKnownSb = TryResolve(receiverName, receiverIsThis, out var existing) && existing is { IsKnownStringBuilder: true };
+                        ResetReceiver(receiverName, receiverIsThis, isKnownStringBuilder: wasKnownSb);
                         activeAppendLifetime = null;
                     }
                     else
                     {
-                        var lifetime = ResolveOrCreateInRoot(receiverName);
+                        var lifetime = ResolveOrCreate(receiverName, receiverIsThis);
                         if (!string.IsNullOrEmpty(op.Text))
                         {
                             lifetime.Text.Append(op.Text).Append('\n');
                         }
+                        sawAppend = true;
                         activeAppendLifetime = lifetime;
                     }
                 }
 
-                if (activeAppendLifetime is not null)
+                // Append 後に Clear を含む混合チェーンはリセット前の非SQL行を保護するため文全体の圧縮対象から外す
+                if (activeAppendLifetime is not null && !hasAppendBeforeClear)
                 {
                     AppendStatements[exprStmt] = activeAppendLifetime;
                 }
@@ -969,11 +1047,11 @@ internal static class SqlBlockDetector
 
         private void VisitAnonymousFunction(AnonymousFunctionExpressionSyntax anon)
         {
-            PushFrame();
+            PushFrame(isolatesOuterReset: true);
             switch (anon)
             {
                 case SimpleLambdaExpressionSyntax simple:
-                    DeclareInCurrentFrame(simple.Parameter.Identifier.Text, IsStringBuilderType(simple.Parameter.Type));
+                    DeclareLocal(simple.Parameter.Identifier.Text, IsStringBuilderType(simple.Parameter.Type));
                     break;
                 case ParenthesizedLambdaExpressionSyntax paren:
                     BindParameters(paren.ParameterList);
@@ -1045,30 +1123,35 @@ internal static class SqlBlockDetector
         return false;
     }
 
-    private static bool TryGetReceiverName(ExpressionSyntax expr, out string receiverName)
+    private static bool TryGetReceiverName(ExpressionSyntax expr, out string receiverName, out bool isThisQualified)
     {
         if (expr is IdentifierNameSyntax id)
         {
             receiverName = id.Identifier.Text;
+            isThisQualified = false;
             return true;
         }
 
         if (expr is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax, Name: IdentifierNameSyntax fieldId })
         {
             receiverName = fieldId.Identifier.Text;
+            isThisQualified = true;
             return true;
         }
 
         receiverName = string.Empty;
+        isThisQualified = false;
         return false;
     }
 
     private static bool TryParseStringBuilderChain(
         ExpressionSyntax expr,
         out string receiverName,
+        out bool isThisQualified,
         out List<BuilderChainOp> operations)
     {
         receiverName = string.Empty;
+        isThisQualified = false;
         operations = [];
 
         var cur = expr;
@@ -1100,7 +1183,7 @@ internal static class SqlBlockDetector
             }
         }
 
-        if (operations.Count == 0 || !TryGetReceiverName(cur, out receiverName))
+        if (operations.Count == 0 || !TryGetReceiverName(cur, out receiverName, out isThisQualified))
         {
             operations.Clear();
             return false;
