@@ -15,8 +15,7 @@ public partial class MainForm : Form
     private DirectoryAnalysisSummary? _lastSummary;
     private IReadOnlyList<FileAnalysisResult> _displayedFiles = [];
     private IReadOnlyList<LineAnalysisInfo> _currentPreviewAllLines = [];
-    private CancellationTokenSource? _scanCts;
-    private CancellationTokenSource? _previewCts;
+    private readonly ScanLifecycleCoordinator _lifecycle = new();
     private readonly string? _startupFolder;
 
     public MainForm() : this(null)
@@ -46,8 +45,15 @@ public partial class MainForm : Form
         }
     }
 
+    private bool CanUpdateUi() => !IsDisposed && !Disposing && !_lifecycle.IsClosing;
+
     private async void MainForm_Shown(object? sender, EventArgs e)
     {
+        if (!CanUpdateUi())
+        {
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(_startupFolder) && Directory.Exists(_startupFolder))
         {
             await StartScanAsync();
@@ -56,15 +62,23 @@ public partial class MainForm : Form
 
     private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
     {
+        if (e.Cancel)
+        {
+            return;
+        }
+
         SaveCurrentSettingsQuietly();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _lifecycle.BeginClosing();
+        base.OnFormClosed(e);
     }
 
     private void MainForm_Disposed(object? sender, EventArgs e)
     {
-        _scanCts?.Cancel();
-        _scanCts?.Dispose();
-        _previewCts?.Cancel();
-        _previewCts?.Dispose();
+        _lifecycle.BeginClosing();
     }
 
     private void btnBrowse_Click(object? sender, EventArgs e)
@@ -79,7 +93,7 @@ public partial class MainForm : Form
 
     private void btnCancel_Click(object? sender, EventArgs e)
     {
-        _scanCts?.Cancel();
+        _lifecycle.CancelActiveScan();
     }
 
     private void txtSearch_TextChanged(object? sender, EventArgs e)
@@ -149,14 +163,24 @@ public partial class MainForm : Form
 
     private void OnDragEnterFolder(object? sender, DragEventArgs e)
     {
-        if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
+        if (!_lifecycle.CanStartScan || !CanUpdateUi())
         {
-            e.Effect = DragDropEffects.Copy;
+            e.Effect = DragDropEffects.None;
+            return;
         }
+
+        e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
     }
 
     private async void OnDragDropFolder(object? sender, DragEventArgs e)
     {
+        if (!_lifecycle.CanStartScan || !CanUpdateUi())
+        {
+            return;
+        }
+
         if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0)
         {
             return;
@@ -173,6 +197,11 @@ public partial class MainForm : Form
 
     private async Task StartScanAsync()
     {
+        if (!_lifecycle.CanStartScan || !CanUpdateUi())
+        {
+            return;
+        }
+
         var targetDir = txtFolder.Text.Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(targetDir) || !Directory.Exists(targetDir))
         {
@@ -180,10 +209,13 @@ public partial class MainForm : Form
             return;
         }
 
-        _scanCts?.Cancel();
-        _scanCts?.Dispose();
-        _scanCts = new CancellationTokenSource();
+        var scanOp = _lifecycle.TryBeginScan();
+        if (scanOp is null)
+        {
+            return;
+        }
 
+        var ct = scanOp.Token;
         var optionsSnapshot = optionsPanel.BuildAnalysisOptions();
         SetScanningState(isScanning: true);
         previewList.ClearLines();
@@ -193,6 +225,11 @@ public partial class MainForm : Form
 
         var progress = new Progress<ScanProgress>(p =>
         {
+            if (!CanUpdateUi() || !_lifecycle.IsActiveScan(scanOp) || ct.IsCancellationRequested)
+            {
+                return;
+            }
+
             if (p.DiscoveredFiles > 0)
             {
                 progressBar.Maximum = p.DiscoveredFiles;
@@ -205,29 +242,67 @@ public partial class MainForm : Form
             }
         });
 
+        var restorePreviousPreview = false;
+
         try
         {
-            var summary = await _scanner.ScanAsync(targetDir, optionsSnapshot, progress, _scanCts.Token);
+            var summary = await _scanner.ScanAsync(targetDir, optionsSnapshot, progress, ct);
+            ct.ThrowIfCancellationRequested();
+            if (!CanUpdateUi() || !_lifecycle.IsActiveScan(scanOp))
+            {
+                return;
+            }
+
             _lastSummary = summary;
             summaryStrip.SetDirtyWarning(false);
 
             RefreshGridFilter();
+            progressBar.Value = summary.DiscoveredFileCount > 0 ? progressBar.Maximum : 0;
             lblProgress.Text = $"完了（{summary.TotalFileCount:N0}件 / {summary.Elapsed.TotalSeconds:F2}秒）";
             SaveCurrentSettingsQuietly();
         }
         catch (OperationCanceledException)
         {
-            lblProgress.Text = "キャンセルされました";
+            if (CanUpdateUi() && _lifecycle.IsActiveScan(scanOp))
+            {
+                restorePreviousPreview = true;
+                lblProgress.Text = "キャンセルされました";
+            }
         }
         catch (Exception ex)
         {
-            lblProgress.Text = "エラーが発生しました";
-            MessageBox.Show(this, $"解析中にエラーが発生しました:\n{ex.Message}", "解析エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (CanUpdateUi() && _lifecycle.IsActiveScan(scanOp))
+            {
+                restorePreviousPreview = true;
+                lblProgress.Text = "エラーが発生しました";
+                MessageBox.Show(this, $"解析中にエラーが発生しました:\n{ex.Message}", "解析エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
         finally
         {
-            SetScanningState(isScanning: false);
+            var shouldRestoreUi = _lifecycle.CompleteScan(scanOp);
+            if (shouldRestoreUi && CanUpdateUi())
+            {
+                SetScanningState(isScanning: false);
+                if (restorePreviousPreview)
+                {
+                    RestorePreviewAfterAbortedScan();
+                }
+            }
         }
+    }
+
+    private void RestorePreviewAfterAbortedScan()
+    {
+        if (_lastSummary is not null && grid.CurrentRow?.DataBoundItem is FileGridRow)
+        {
+            TriggerDebouncedPreviewLoad();
+            return;
+        }
+
+        lblPreviewFile.Text = _lastSummary is not null && _displayedFiles.Count == 0
+            ? "プレビュー: 該当ファイルなし"
+            : "プレビュー: 一覧からファイルを選択してください";
     }
 
     private void SetScanningState(bool isScanning)
@@ -262,8 +337,8 @@ public partial class MainForm : Form
         var rows = _displayedFiles.Select(f => new FileGridRow(f, useFullPath)).ToList();
         grid.DataSource = new SortableBindingList<FileGridRow>(rows);
 
-        btnCopy.Enabled = _displayedFiles.Count > 0;
-        btnSave.Enabled = _displayedFiles.Count > 0;
+        btnCopy.Enabled = !_lifecycle.IsScanning && _displayedFiles.Count > 0;
+        btnSave.Enabled = !_lifecycle.IsScanning && _displayedFiles.Count > 0;
 
         if (_displayedFiles.Count == 0)
         {
@@ -295,32 +370,42 @@ public partial class MainForm : Form
     /// </summary>
     private async void TriggerDebouncedPreviewLoad()
     {
-        _previewCts?.Cancel();
-        _previewCts?.Dispose();
-        _previewCts = new CancellationTokenSource();
-        var ct = _previewCts.Token;
+        if (!CanUpdateUi() || _lastSummary is null || grid.CurrentRow?.DataBoundItem is not FileGridRow row)
+        {
+            _lifecycle.CancelPreview();
+            return;
+        }
 
-        if (_lastSummary is null || grid.CurrentRow?.DataBoundItem is not FileGridRow row)
+        var previewOp = _lifecycle.TryBeginPreview();
+        if (previewOp is null)
         {
             return;
         }
 
+        var ct = previewOp.Token;
+        var summary = _lastSummary;
+        var targetFile = row.Source;
+
         try
         {
             await Task.Delay(50, ct);
-            var targetFile = row.Source;
+            if (!CanUpdateUi() || !_lifecycle.IsActivePreview(previewOp) || ct.IsCancellationRequested)
+            {
+                return;
+            }
+
             lblPreviewFile.Text = $"プレビュー読込中: {targetFile.RelativeFolderPath}\\{targetFile.FileName}...";
 
             var detailed = await Task.Run(
                 () => _scanner.AnalyzeSingleFileAsync(
                     targetFile.FullPath,
-                    _lastSummary.RootDirectory,
-                    _lastSummary.OptionsSnapshot,
+                    summary.RootDirectory,
+                    summary.OptionsSnapshot,
                     includeLineDetails: true,
                     ct),
                 ct);
 
-            if (ct.IsCancellationRequested || detailed is null)
+            if (!CanUpdateUi() || !_lifecycle.IsActivePreview(previewOp) || ct.IsCancellationRequested || detailed is null)
             {
                 return;
             }
@@ -338,7 +423,14 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            lblPreviewFile.Text = $"プレビュー読込エラー: {ex.Message}";
+            if (CanUpdateUi() && _lifecycle.IsActivePreview(previewOp) && !ct.IsCancellationRequested)
+            {
+                lblPreviewFile.Text = $"プレビュー読込エラー: {ex.Message}";
+            }
+        }
+        finally
+        {
+            _lifecycle.CompletePreview(previewOp);
         }
     }
 
