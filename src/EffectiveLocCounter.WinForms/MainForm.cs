@@ -226,10 +226,8 @@ public partial class MainForm : Form
         var ct = scanOp.Token;
         var optionsSnapshot = optionsPanel.BuildAnalysisOptions();
         SetScanningState(isScanning: true);
-        previewList.ClearLines();
-        _currentPreviewAllLines = [];
+        ClearPreviewContent();
         lblPreviewFile.Text = "プレビュー: 解析中...";
-        lblMatchedRules.Text = string.Empty;
 
         var progress = new Progress<ScanProgress>(p =>
         {
@@ -265,7 +263,11 @@ public partial class MainForm : Form
             summaryStrip.SetDirtyWarning(false);
 
             RefreshGridFilter(forceReloadPreview: true);
-            progressBar.Value = summary.DiscoveredFileCount > 0 ? progressBar.Maximum : 0;
+            var (completedMax, completedValue) = ScanDisplayHelper.ComputeCompletedProgress(
+                summary.DiscoveredFileCount,
+                progressBar.Maximum);
+            progressBar.Maximum = completedMax;
+            progressBar.Value = completedValue;
             lblProgress.Text = $"完了（{summary.TotalFileCount:N0}件 / {summary.Elapsed.TotalSeconds:F2}秒）";
             SaveCurrentSettingsQuietly();
         }
@@ -420,10 +422,8 @@ public partial class MainForm : Form
         if (_displayedFiles.Count == 0)
         {
             _lifecycle.CancelPreview();
-            previewList.ClearLines();
-            _currentPreviewAllLines = [];
+            ClearPreviewContent();
             lblPreviewFile.Text = "プレビュー: 該当ファイルなし";
-            lblMatchedRules.Text = string.Empty;
         }
         else
         {
@@ -504,8 +504,8 @@ public partial class MainForm : Form
 
             lblPreviewFile.Text = $"プレビュー読込中: {targetFile.RelativeFolderPath}\\{targetFile.FileName}...";
 
-            var detailed = await Task.Run(
-                () => _scanner.AnalyzeSingleFileAsync(
+            var outcome = await Task.Run(
+                () => _scanner.AnalyzeSingleFileOutcomeAsync(
                     targetFile.FullPath,
                     summary.RootDirectory,
                     summary.OptionsSnapshot,
@@ -513,11 +513,22 @@ public partial class MainForm : Form
                     ct),
                 ct);
 
-            if (!CanUpdateUi() || !_lifecycle.IsActivePreview(previewOp) || ct.IsCancellationRequested || detailed is null)
+            if (!CanUpdateUi() || !_lifecycle.IsActivePreview(previewOp) || ct.IsCancellationRequested)
             {
                 return;
             }
 
+            if (outcome.Result is null)
+            {
+                ClearPreviewContent();
+                lblPreviewFile.Text = ScanDisplayHelper.FormatPreviewUnavailableText(
+                    targetFile.RelativeFolderPath,
+                    targetFile.FileName,
+                    outcome.Failed);
+                return;
+            }
+
+            var detailed = outcome.Result;
             _currentPreviewAllLines = detailed.LineDetails ?? [];
             var warningSuffix = detailed.ParseWarning is not null ? $"  [⚠ {detailed.ParseWarning}]" : string.Empty;
             lblPreviewFile.Text = $"プレビュー: {detailed.RelativeFolderPath}\\{detailed.FileName}  ({detailed.DetectedEncoding} / 全体 {detailed.TotalLines:N0} 行 / 実質 {detailed.EffectiveLines:N0} 行){warningSuffix}";
@@ -533,6 +544,7 @@ public partial class MainForm : Form
         {
             if (CanUpdateUi() && _lifecycle.IsActivePreview(previewOp) && !ct.IsCancellationRequested)
             {
+                ClearPreviewContent();
                 lblPreviewFile.Text = $"プレビュー読込エラー: {ex.Message}";
             }
         }
@@ -540,6 +552,13 @@ public partial class MainForm : Form
         {
             _lifecycle.CompletePreview(previewOp);
         }
+    }
+
+    private void ClearPreviewContent()
+    {
+        previewList.ClearLines();
+        _currentPreviewAllLines = [];
+        lblMatchedRules.Text = string.Empty;
     }
 
     private void ApplyPreviewFilter()
