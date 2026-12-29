@@ -34,7 +34,7 @@ public sealed class RuleOptionsPanel : UserControl
     private readonly TextBox _txtIgnoredDirs = new() { Dock = DockStyle.Top, Multiline = true, Height = 48, ScrollBars = ScrollBars.Vertical };
     private readonly TextBox _txtIgnoredFiles = new() { Dock = DockStyle.Top, Multiline = true, Height = 48, ScrollBars = ScrollBars.Vertical };
     private readonly TextBox _txtDiSuffixes = new() { Dock = DockStyle.Top, Multiline = true, Height = 56, ScrollBars = ScrollBars.Vertical };
-    private readonly NumericUpDown _numMaxSizeMb = new() { Minimum = 0, Maximum = 1024, Value = 16, Width = 80 };
+    private readonly NumericUpDown _numMaxSizeMb = new() { Minimum = 0, Maximum = MaxFileSizeConverter.MaxMegabytes, Value = 16, Width = 80 };
 
     // 出力設定
     private readonly RadioButton _rbTsv = new() { Text = "TSV (タブ区切り)", AutoSize = true, Checked = true };
@@ -232,10 +232,7 @@ public sealed class RuleOptionsPanel : UserControl
             _txtIgnoredDirs.Text = string.Join("; ", settings.Filters.IgnoredDirectoryNames);
             _txtIgnoredFiles.Text = string.Join("; ", settings.Filters.IgnoredFilePatterns);
             _txtDiSuffixes.Text = string.Join("; ", settings.Filters.DiTypeSuffixes);
-            var mb = settings.Filters.MaxFileSizeBytes <= 0
-                ? 0
-                : Math.Clamp((int)(settings.Filters.MaxFileSizeBytes / (1024 * 1024)), 0, 1024);
-            _numMaxSizeMb.Value = mb;
+            _numMaxSizeMb.Value = MaxFileSizeConverter.BytesToMegabytes(settings.Filters.MaxFileSizeBytes);
 
             _rbTsv.Checked = settings.Export.Format == ExportFormat.Tsv;
             _rbCsv.Checked = settings.Export.Format == ExportFormat.Csv;
@@ -275,7 +272,7 @@ public sealed class RuleOptionsPanel : UserControl
         IgnoredDirectoryNames = SplitSemicolonList(_txtIgnoredDirs.Text),
         IgnoredFilePatterns = SplitSemicolonList(_txtIgnoredFiles.Text),
         DiTypeSuffixes = SplitSemicolonList(_txtDiSuffixes.Text),
-        MaxFileSizeBytes = (long)_numMaxSizeMb.Value * 1024L * 1024L
+        MaxFileSizeBytes = (long)_numMaxSizeMb.Value * MaxFileSizeConverter.BytesPerMegabyte
     };
 
     public ExportSettings BuildExportSettings() => new()

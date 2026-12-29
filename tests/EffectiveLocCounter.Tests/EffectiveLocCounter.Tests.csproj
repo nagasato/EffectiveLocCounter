@@ -23,4 +23,8 @@
     <ProjectReference Include="..\..\src\EffectiveLocCounter.Cli\EffectiveLocCounter.Cli.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\..\src\EffectiveLocCounter.WinForms\Controls\MaxFileSizeConverter.cs" Link="WinForms\MaxFileSizeConverter.cs" />
+  </ItemGroup>
+
 </Project>
