@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\Controls\MaxFileSizeConverter.cs" Link="WinForms\MaxFileSizeConverter.cs" />
+    <Compile Include="..\..\src\EffectiveLocCounter.WinForms\ScanLifecycleCoordinator.cs" Link="WinForms\ScanLifecycleCoordinator.cs" />
   </ItemGroup>
 
 </Project>
