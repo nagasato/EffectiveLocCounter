@@ -15,6 +15,52 @@ public sealed class CliIntegrationTests
         Assert.Equal("/home/user/repo", CliArguments.NormalizePathArgument("/home/user/repo/"));
     }
 
+    [Theory]
+    // Windows ドライブ直下（連続・混在区切り文字、引用符付き、小文字、末尾区切りなし）
+    [InlineData(@"C:\", @"C:\")]
+    [InlineData(@"C:\\", @"C:\")]
+    [InlineData(@"C:\\\\", @"C:\")]
+    [InlineData("C:/", "C:/")]
+    [InlineData("C:///", "C:/")]
+    [InlineData(@"C:/\", "C:/")]
+    [InlineData(@"C:\/", @"C:\")]
+    [InlineData(@"c:\\", @"c:\")]
+    [InlineData("\"C:\\\\\"", @"C:\")]
+    [InlineData(@"C:\\""", @"C:\")]
+    [InlineData("C:", "C:")]
+    // 区切り文字のみのルートパス
+    [InlineData("/", "/")]
+    [InlineData("//", "/")]
+    [InlineData("///", "/")]
+    [InlineData(@"\", @"\")]
+    [InlineData(@"\\", @"\")]
+    [InlineData(@"\\\", @"\")]
+    [InlineData(@"/\", "/")]
+    [InlineData(@"\/", @"\")]
+    [InlineData("\"///\"", "/")]
+    // 通常パス・相対パス・ドライブ相対パス
+    [InlineData(@"C:\Repo\", @"C:\Repo")]
+    [InlineData(@"C:\Repo\\", @"C:\Repo")]
+    [InlineData("/home/user/repo///", "/home/user/repo")]
+    [InlineData(@"C:rel\", @"C:rel")]
+    [InlineData(@"C:r\", @"C:r")]
+    [InlineData("repo/", "repo")]
+    [InlineData("repo//", "repo")]
+    [InlineData(@"1:\\", "1:")]
+    // UNC パス
+    [InlineData(@"\\server\share\", @"\\server\share")]
+    [InlineData(@"\\server\share\\", @"\\server\share")]
+    [InlineData(@"\\server\share\dir\", @"\\server\share\dir")]
+    [InlineData("//server/share/", "//server/share")]
+    // 空文字・空白・引用符のみ
+    [InlineData("", "")]
+    [InlineData("   ", "")]
+    [InlineData("\"\"", "")]
+    public void NormalizePathArgument_PreservesRootWithConsecutiveSeparators(string input, string expected)
+    {
+        Assert.Equal(expected, CliArguments.NormalizePathArgument(input));
+    }
+
     [Fact]
     public async Task CliRunner_StdoutHasNoBom_AndConfigAndPresetWork()
     {
