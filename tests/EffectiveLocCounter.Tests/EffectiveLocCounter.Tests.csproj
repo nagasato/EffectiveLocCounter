@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\EffectiveLocCounter.WinForms\Controls\LinePreviewTextHelper.cs" Link="WinForms\LinePreviewTextHelper.cs" />
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\Controls\MaxFileSizeConverter.cs" Link="WinForms\MaxFileSizeConverter.cs" />
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\GridViewState.cs" Link="WinForms\GridViewState.cs" />
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\ScanDisplayHelper.cs" Link="WinForms\ScanDisplayHelper.cs" />

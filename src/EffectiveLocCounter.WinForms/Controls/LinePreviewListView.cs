@@ -14,7 +14,6 @@ public sealed class LinePreviewListView : ListView
 {
     private const TextFormatFlags CodeDrawFlags =
         TextFormatFlags.NoPrefix |
-        TextFormatFlags.ExpandTabs |
         TextFormatFlags.SingleLine |
         TextFormatFlags.VerticalCenter |
         TextFormatFlags.Left;
@@ -102,7 +101,7 @@ public sealed class LinePreviewListView : ListView
         var maxScore = 0;
         foreach (var line in lines)
         {
-            var score = EstimateMonospaceColumns(line.Text);
+            var score = LinePreviewTextHelper.EstimateMonospaceColumns(line.Text);
             if (score > maxScore)
             {
                 maxScore = score;
@@ -111,25 +110,13 @@ public sealed class LinePreviewListView : ListView
         }
 
         var measured = TextRenderer.MeasureText(
-            longestLine.Replace("\t", "    "),
+            LinePreviewTextHelper.ExpandTabs(longestLine),
             _monoFont,
             new Size(int.MaxValue, int.MaxValue),
             CodeDrawFlags);
 
         var minWidth = Math.Max(400, ClientSize.Width - Columns[0].Width - Columns[1].Width - 24);
         Columns[2].Width = Math.Clamp(measured.Width + 32, minWidth, 12000);
-    }
-
-    private static int EstimateMonospaceColumns(string text)
-    {
-        var cols = 0;
-        foreach (var ch in text)
-        {
-            if (ch == '\t') cols += 4;
-            else if (ch > 0xFF) cols += 2;
-            else cols += 1;
-        }
-        return cols;
     }
 
     private void OnRetrieveVirtualItem(object? sender, RetrieveVirtualItemEventArgs e)
@@ -182,7 +169,8 @@ public sealed class LinePreviewListView : ListView
         {
             var textRect = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, Math.Max(0, e.Bounds.Width - 8), e.Bounds.Height);
             var textColor = isSelected ? Color.Black : fgColor;
-            TextRenderer.DrawText(e.Graphics, info.Text, _monoFont, textRect, textColor, CodeDrawFlags);
+            var displayText = LinePreviewTextHelper.ExpandTabs(info.Text);
+            TextRenderer.DrawText(e.Graphics, displayText, _monoFont, textRect, textColor, CodeDrawFlags);
         }
     }
 
