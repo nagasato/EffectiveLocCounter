@@ -514,6 +514,8 @@ public sealed class RuleOptionsPanel : UserControl
         private FontSetting _currentSetting;
         private Font? _sampleFont;
         private bool _updating;
+        private bool _clearSelectionPending;
+        private bool _clearSelectionAllowWhenFocused;
 
         public TableLayoutPanel Container { get; }
         public FontSetting CurrentSetting => _currentSetting.Clone();
@@ -625,6 +627,17 @@ public sealed class RuleOptionsPanel : UserControl
             Container.Controls.Add(controlsRow, 0, 2);
             Container.Controls.Add(_lblSample, 0, 3);
 
+            _cmbFamily.HandleCreated += (_, _) => ScheduleClearComboSelection(allowWhenFocused: false);
+            _cmbFamily.VisibleChanged += (_, _) =>
+            {
+                if (_cmbFamily.Visible)
+                {
+                    ScheduleClearComboSelection(allowWhenFocused: false);
+                }
+            };
+            _cmbFamily.Resize += (_, _) => ScheduleClearComboSelection(allowWhenFocused: false);
+            _cmbFamily.DropDownClosed += (_, _) => ScheduleClearComboSelection(allowWhenFocused: true);
+
             _cmbFamily.SelectedIndexChanged += (_, _) =>
             {
                 if (_updating || _cmbFamily.SelectedItem is not string selected)
@@ -647,12 +660,17 @@ public sealed class RuleOptionsPanel : UserControl
                 if (e.KeyCode == Keys.Enter)
                 {
                     CommitTypedFamily();
+                    ScheduleClearComboSelection(allowWhenFocused: true);
                     e.SuppressKeyPress = true;
                     e.Handled = true;
                 }
             };
 
-            _cmbFamily.Leave += (_, _) => CommitTypedFamily();
+            _cmbFamily.Leave += (_, _) =>
+            {
+                CommitTypedFamily();
+                ScheduleClearComboSelection(allowWhenFocused: false);
+            };
 
             _numSize.ValueChanged += (_, _) =>
             {
@@ -720,6 +738,7 @@ public sealed class RuleOptionsPanel : UserControl
             {
                 _updating = false;
             }
+            ScheduleClearComboSelection(allowWhenFocused: false);
         }
 
         public void SetSize(float size)
@@ -787,6 +806,43 @@ public sealed class RuleOptionsPanel : UserControl
             {
                 _updating = prev;
             }
+            ScheduleClearComboSelection(allowWhenFocused: false);
+        }
+
+        private void ScheduleClearComboSelection(bool allowWhenFocused)
+        {
+            if (_cmbFamily.IsDisposed || !_cmbFamily.IsHandleCreated)
+            {
+                return;
+            }
+
+            _clearSelectionAllowWhenFocused |= allowWhenFocused;
+            if (_clearSelectionPending)
+            {
+                return;
+            }
+
+            _clearSelectionPending = true;
+            _cmbFamily.BeginInvoke(ClearComboSelection);
+        }
+
+        private void ClearComboSelection()
+        {
+            var allowWhenFocused = _clearSelectionAllowWhenFocused;
+            _clearSelectionPending = false;
+            _clearSelectionAllowWhenFocused = false;
+
+            if (_cmbFamily.IsDisposed || !_cmbFamily.IsHandleCreated)
+            {
+                return;
+            }
+
+            if (!allowWhenFocused && _cmbFamily.Focused)
+            {
+                return;
+            }
+
+            _cmbFamily.Select(0, 0);
         }
 
         private int FindComboIndex(string familyName)
