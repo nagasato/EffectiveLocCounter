@@ -1,15 +1,25 @@
 using System.Globalization;
 using System.Text;
+using EffectiveLocCounter.Core.Logging;
 using EffectiveLocCounter.Core.Models;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EffectiveLocCounter.Core.IO;
 
 /// <summary>
 /// TSV / RFC 4180準拠CSV エクスポータ（InvariantCulture固定、ファイル出力時BOM制御対応）。
 /// </summary>
-public static class TabularExporter
+public sealed class TabularExporter
 {
-    public static string ExportToString(
+    private readonly ILogger<TabularExporter> _logger;
+
+    public TabularExporter(ILogger<TabularExporter>? logger = null)
+    {
+        _logger = logger ?? NullLogger<TabularExporter>.Instance;
+    }
+
+    public string ExportToString(
         IReadOnlyList<FileAnalysisResult> files,
         ExportSettings settings)
     {
@@ -150,26 +160,35 @@ public static class TabularExporter
         return sb.ToString();
     }
 
-    public static string ExportToString(DirectoryAnalysisSummary summary, ExportSettings settings)
+    public string ExportToString(DirectoryAnalysisSummary summary, ExportSettings settings)
         => ExportToString(summary.Files, settings);
 
-    public static void ExportToFile(
+    public void ExportToFile(
         IReadOnlyList<FileAnalysisResult> files,
         ExportSettings settings,
         string outputPath)
     {
-        var content = ExportToString(files, settings);
-        var dir = Path.GetDirectoryName(outputPath);
-        if (!string.IsNullOrEmpty(dir))
+        try
         {
-            Directory.CreateDirectory(dir);
-        }
+            var content = ExportToString(files, settings);
+            var dir = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
 
-        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: settings.UseUtf8BomForFile);
-        File.WriteAllText(outputPath, content, encoding);
+            var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: settings.UseUtf8BomForFile);
+            File.WriteAllText(outputPath, content, encoding);
+            _logger.TabularExportCompleted(outputPath, settings.Format.ToString(), files.Count);
+        }
+        catch (Exception ex)
+        {
+            _logger.TabularExportFailed(outputPath, ex);
+            throw;
+        }
     }
 
-    public static void ExportToFile(
+    public void ExportToFile(
         DirectoryAnalysisSummary summary,
         ExportSettings settings,
         string outputPath)

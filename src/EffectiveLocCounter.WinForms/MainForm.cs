@@ -41,7 +41,7 @@ public partial class MainForm : Form
         grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
 
         // 保存済み設定の復元
-        var settings = SettingsStore.LoadOrDefault();
+        var settings = new SettingsStore().LoadOrDefault();
         optionsPanel.LoadFromSettings(settings);
         var initialDisplay = FontSettingsHelper.NormalizeDisplaySettings(settings.Display);
         optionsPanel.LoadDisplaySettings(initialDisplay);
@@ -644,7 +644,7 @@ public partial class MainForm : Form
 
         var exportSettings = optionsPanel.BuildExportSettings();
         // M-7: クリップボードコピーはBOMなし
-        var text = TabularExporter.ExportToString(files, exportSettings);
+        var text = new TabularExporter().ExportToString(files, exportSettings);
         Clipboard.SetText(text);
         lblProgress.Text = $"クリップボードに {exportSettings.Format.ToString().ToUpperInvariant()} 形式でコピーしました（{files.Count:N0}件）";
     }
@@ -682,7 +682,7 @@ public partial class MainForm : Form
                     exportSettings.Format = ExportFormat.Tsv;
                 }
 
-                TabularExporter.ExportToFile(files, exportSettings, dialog.FileName);
+                new TabularExporter().ExportToFile(files, exportSettings, dialog.FileName);
                 lblProgress.Text = $"保存しました: {dialog.FileName}";
                 SaveCurrentSettingsQuietly();
             }
@@ -708,7 +708,7 @@ public partial class MainForm : Form
             try
             {
                 var settings = optionsPanel.BuildAppSettings(txtFolder.Text.Trim());
-                SettingsStore.Save(settings, dialog.FileName);
+                new SettingsStore().Save(settings, dialog.FileName);
                 lblProgress.Text = $"設定JSONを保存しました: {dialog.FileName}";
             }
             catch (Exception ex)
@@ -730,7 +730,7 @@ public partial class MainForm : Form
         {
             try
             {
-                var loaded = SettingsStore.LoadStrict(dialog.FileName);
+                var loaded = new SettingsStore().LoadStrict(dialog.FileName);
                 var currentDisplay = optionsPanel.BuildDisplaySettings();
                 var mergedDisplay = FontSettingsHelper.MergeImportedDisplaySettings(currentDisplay, loaded.Display);
                 optionsPanel.LoadFromSettings(loaded);
@@ -904,7 +904,7 @@ public partial class MainForm : Form
         try
         {
             var settings = optionsPanel.BuildAppSettings(txtFolder.Text.Trim());
-            SettingsStore.Save(settings);
+            new SettingsStore().Save(settings);
         }
         catch
         {

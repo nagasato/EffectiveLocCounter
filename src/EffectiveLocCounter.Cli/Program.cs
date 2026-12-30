@@ -28,11 +28,12 @@ public static class CliRunner
         }
 
         AppSettings settings;
+        var settingsStore = new SettingsStore();
         if (!string.IsNullOrWhiteSpace(cliArgs.ConfigPath))
         {
             try
             {
-                settings = SettingsStore.LoadStrict(cliArgs.ConfigPath);
+                settings = settingsStore.LoadStrict(cliArgs.ConfigPath);
             }
             catch (Exception ex)
             {
@@ -87,9 +88,10 @@ public static class CliRunner
                 }
             }
 
+            var exporter = new TabularExporter();
             if (!string.IsNullOrWhiteSpace(cliArgs.OutputPath))
             {
-                TabularExporter.ExportToFile(summary, exportSettings, cliArgs.OutputPath);
+                exporter.ExportToFile(summary, exportSettings, cliArgs.OutputPath);
                 await stderr.WriteLineAsync(
                     $"完了: {summary.TotalFileCount} ファイル / 全体 {summary.TotalLines:N0} 行 / 実質 {summary.TotalEffectiveLines:N0} 行 → {cliArgs.OutputPath}")
                     .ConfigureAwait(false);
@@ -97,7 +99,7 @@ public static class CliRunner
             else
             {
                 // M-7: stdout 出力は既定 BOM なし（パイプライン破壊防止）
-                var text = TabularExporter.ExportToString(summary, exportSettings);
+                var text = exporter.ExportToString(summary, exportSettings);
                 if (cliArgs.UseBom == true)
                 {
                     await stdout.WriteAsync('\uFEFF').ConfigureAwait(false);

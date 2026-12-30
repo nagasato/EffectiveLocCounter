@@ -219,10 +219,11 @@ public sealed class FontSettingsTests
                 }
             };
 
-            SettingsStore.Save(settings, settingsPath);
+            var store = new SettingsStore();
+            store.Save(settings, settingsPath);
 
-            var loadedStrict = SettingsStore.LoadStrict(settingsPath);
-            var loadedDefault = SettingsStore.LoadOrDefault(settingsPath);
+            var loadedStrict = store.LoadStrict(settingsPath);
+            var loadedDefault = store.LoadOrDefault(settingsPath);
 
             foreach (var loaded in new[] { loadedStrict, loadedDefault })
             {
@@ -253,8 +254,8 @@ public sealed class FontSettingsTests
                 }
                 """);
 
-            Assert.Null(SettingsStore.LoadStrict(legacyPath).Display);
-            Assert.Null(SettingsStore.LoadOrDefault(legacyPath).Display);
+            Assert.Null(store.LoadStrict(legacyPath).Display);
+            Assert.Null(store.LoadOrDefault(legacyPath).Display);
         }
         finally
         {
@@ -282,7 +283,7 @@ public sealed class FontSettingsTests
                     CodePreviewFont = new FontSetting { FamilyName = "Consolas", Size = 11.0f, Bold = true }
                 }
             };
-            SettingsStore.Save(cfg, configPath);
+            new SettingsStore().Save(cfg, configPath);
 
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();

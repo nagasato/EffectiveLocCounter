@@ -17,33 +17,35 @@ public sealed class EncodingAndScannerTests
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var sample = "// 日本語コメント\nvar 名前 = \"テスト\";\n";
 
+        var detector = new TextEncodingDetector();
+
         var utf8Bom = new UTF8Encoding(true).GetPreamble().Concat(Encoding.UTF8.GetBytes(sample)).ToArray();
-        var r1 = TextEncodingDetector.DecodeBytes(utf8Bom);
+        var r1 = detector.DecodeBytes(utf8Bom);
         Assert.Equal("UTF-8 (BOM)", r1.DetectedEncoding);
         Assert.Equal(sample, r1.Content);
 
         var utf8NoBom = Encoding.UTF8.GetBytes(sample);
-        var r2 = TextEncodingDetector.DecodeBytes(utf8NoBom);
+        var r2 = detector.DecodeBytes(utf8NoBom);
         Assert.Equal("UTF-8", r2.DetectedEncoding);
         Assert.Equal(sample, r2.Content);
 
         var utf16Le = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(sample)).ToArray();
-        var r3 = TextEncodingDetector.DecodeBytes(utf16Le);
+        var r3 = detector.DecodeBytes(utf16Le);
         Assert.Equal("UTF-16 LE (BOM)", r3.DetectedEncoding);
         Assert.Equal(sample, r3.Content);
 
         var utf16Be = Encoding.BigEndianUnicode.GetPreamble().Concat(Encoding.BigEndianUnicode.GetBytes(sample)).ToArray();
-        var r4 = TextEncodingDetector.DecodeBytes(utf16Be);
+        var r4 = detector.DecodeBytes(utf16Be);
         Assert.Equal("UTF-16 BE (BOM)", r4.DetectedEncoding);
         Assert.Equal(sample, r4.Content);
 
         var sjis = Encoding.GetEncoding(932).GetBytes(sample);
-        var r5 = TextEncodingDetector.DecodeBytes(sjis);
+        var r5 = detector.DecodeBytes(sjis);
         Assert.Equal("Shift_JIS", r5.DetectedEncoding);
         Assert.Equal(sample, r5.Content);
 
         var binary = new byte[] { 0x41, 0x42, 0x00, 0x43 };
-        var r6 = TextEncodingDetector.DecodeBytes(binary);
+        var r6 = detector.DecodeBytes(binary);
         Assert.True(r6.IsBinary);
     }
 

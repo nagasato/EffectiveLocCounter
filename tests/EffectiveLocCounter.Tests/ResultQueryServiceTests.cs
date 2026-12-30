@@ -70,8 +70,9 @@ public sealed class ResultQueryServiceTests
             settings.Export.Format = ExportFormat.Csv;
             settings.Export.IncludeBreakdownColumns = true;
 
-            SettingsStore.Save(settings, tempFile);
-            var loaded = SettingsStore.LoadStrict(tempFile);
+            var store = new SettingsStore();
+            store.Save(settings, tempFile);
+            var loaded = store.LoadStrict(tempFile);
 
             Assert.Equal("/sample/repo", loaded.LastTargetDirectory);
             Assert.False(loaded.Rules.ExcludeAttributes);

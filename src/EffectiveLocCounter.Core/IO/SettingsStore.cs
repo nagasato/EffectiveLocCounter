@@ -1,12 +1,15 @@
 using System.Text.Json;
+using EffectiveLocCounter.Core.Logging;
 using EffectiveLocCounter.Core.Models;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EffectiveLocCounter.Core.IO;
 
 /// <summary>
 /// WinForms / CLI 共通の JSON 設定ファイルの読込・保存。
 /// </summary>
-public static class SettingsStore
+public sealed class SettingsStore
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -16,6 +19,13 @@ public static class SettingsStore
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true
     };
+
+    private readonly ILogger<SettingsStore> _logger;
+
+    public SettingsStore(ILogger<SettingsStore>? logger = null)
+    {
+        _logger = logger ?? NullLogger<SettingsStore>.Instance;
+    }
 
     public static string GetDefaultSettingsPath()
     {
@@ -27,11 +37,12 @@ public static class SettingsStore
         return Path.Combine(baseDir, "EffectiveLocCounter", "settings.json");
     }
 
-    public static AppSettings LoadOrDefault(string? filePath = null)
+    public AppSettings LoadOrDefault(string? filePath = null)
     {
         var path = string.IsNullOrWhiteSpace(filePath) ? GetDefaultSettingsPath() : filePath;
         if (!File.Exists(path))
         {
+            _logger.SettingsNotFoundUsingDefaults(path);
             return new AppSettings();
         }
 
@@ -39,15 +50,17 @@ public static class SettingsStore
         {
             var json = File.ReadAllText(path);
             var settings = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
+            _logger.SettingsLoaded(path);
             return Normalize(settings ?? new AppSettings());
         }
-        catch
+        catch (Exception ex)
         {
+            _logger.SettingsLoadFailedUsingDefaults(path, ex);
             return new AppSettings();
         }
     }
 
-    public static AppSettings LoadStrict(string filePath)
+    public AppSettings LoadStrict(string filePath)
     {
         if (!File.Exists(filePath))
         {
@@ -58,10 +71,11 @@ public static class SettingsStore
         var settings = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions)
             ?? throw new InvalidDataException($"設定ファイルの形式が不正です: {filePath}");
 
+        _logger.SettingsLoaded(filePath);
         return Normalize(settings);
     }
 
-    public static void Save(AppSettings settings, string? filePath = null)
+    public void Save(AppSettings settings, string? filePath = null)
     {
         var path = string.IsNullOrWhiteSpace(filePath) ? GetDefaultSettingsPath() : filePath;
         var dir = Path.GetDirectoryName(path);
@@ -72,6 +86,7 @@ public static class SettingsStore
 
         var json = JsonSerializer.Serialize(settings, SerializerOptions);
         File.WriteAllText(path, json, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        _logger.SettingsSaved(path);
     }
 
     private static AppSettings Normalize(AppSettings settings)

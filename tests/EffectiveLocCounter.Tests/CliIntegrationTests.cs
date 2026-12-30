@@ -99,7 +99,7 @@ public sealed class CliIntegrationTests
             // 2. --config + --preset basic + -f csv + -o file (BOMあり)
             var cfg = new AppSettings();
             cfg.Rules.ExcludeAttributes = true;
-            SettingsStore.Save(cfg, configPath);
+            new SettingsStore().Save(cfg, configPath);
 
             using var stdout2 = new StringWriter();
             using var stderr2 = new StringWriter();
