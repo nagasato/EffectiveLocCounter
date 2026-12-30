@@ -184,12 +184,24 @@ public sealed record CliArguments
             trimmed = trimmed[1..^1];
         }
 
-        // ルートパス ("/" や "C:\") 以外の末尾区切り文字を除去（OS非依存で '/' と '\' を処理）
-        if (trimmed.Length > 1 &&
-            (trimmed.EndsWith('\\') || trimmed.EndsWith('/')) &&
-            !(trimmed.Length == 3 && trimmed[1] == ':'))
+        // ルートパス ("/" や "C:\" 等) の先頭区切り文字を保護しつつ末尾区切り文字を除去（OS非依存で '/' と '\' を処理）
+        if (trimmed.Length > 0 && trimmed[^1] is '\\' or '/')
         {
-            trimmed = trimmed.TrimEnd('\\', '/');
+            var trimmedEnd = trimmed.TrimEnd('\\', '/');
+            if (trimmedEnd.Length == 0)
+            {
+                // "/", "///", "\", "\\\" など区切り文字のみの場合は先頭 1 文字を保持
+                trimmed = trimmed[..1];
+            }
+            else if (trimmedEnd.Length == 2 && char.IsAsciiLetter(trimmedEnd[0]) && trimmedEnd[1] == ':')
+            {
+                // "C:\", "C:\\", "C:///", "C:/\" などドライブルートの場合は最初の区切り文字 1 文字を保持
+                trimmed = trimmed[..3];
+            }
+            else
+            {
+                trimmed = trimmedEnd;
+            }
         }
 
         return trimmed;
