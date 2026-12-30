@@ -802,6 +802,7 @@ public partial class MainForm : Form
         if (gridBoldChanged) oldGridBoldFont = _gridBoldFont; else newGridBoldFont.Dispose();
 
         var activeGridFont = gridChanged ? newGridFont : _gridFont!;
+        var shouldRebindGrid = (gridChanged || gridBoldChanged) && _lastSummary is not null && grid.RowCount > 0;
 
         SuspendLayout();
         try
@@ -828,10 +829,6 @@ public partial class MainForm : Form
                 grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
                 var rowHeight = FontSettingsHelper.ComputeGridRowHeight(activeGridFont.Height);
                 grid.RowTemplate.Height = rowHeight;
-                foreach (DataGridViewRow row in grid.Rows)
-                {
-                    row.Height = rowHeight;
-                }
                 grid.AutoResizeColumnHeadersHeight();
             }
 
@@ -841,6 +838,12 @@ public partial class MainForm : Form
         finally
         {
             ResumeLayout(true);
+        }
+
+        if (shouldRebindGrid)
+        {
+            // 全行の個別化（unsharing）を避けつつ新しい RowTemplate.Height を反映する
+            RefreshGridFilter(forceReloadPreview: false);
         }
 
         if (uiChanged) _uiFont = newUiFont;

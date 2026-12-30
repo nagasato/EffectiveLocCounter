@@ -36,11 +36,58 @@ public sealed class FontSettingsTests
     [InlineData(9.5f, -1, 9.0f)]
     [InlineData(9.5f, 3, 11.0f)]
     [InlineData(35.5f, 5, 36.0f)]
+    [InlineData(36.0f, 100, 36.0f)]
     [InlineData(6.5f, -5, 6.0f)]
+    [InlineData(6.0f, -12, 6.0f)]
+    [InlineData(6.0f, -100, 6.0f)]
     [InlineData(0f, 1, 10.0f)]
     public void ComputeZoomedCodePreviewSize_AdjustsAndClamps(float current, int deltaSteps, float expected)
     {
         Assert.Equal(expected, FontSettingsHelper.ComputeZoomedCodePreviewSize(current, deltaSteps));
+    }
+
+    [Fact]
+    public void ConsumeZoomWheelDelta_AccumulatesPartialDeltasAndResetsOnDirectionChange()
+    {
+        var remainder = 0;
+        var steps = 0;
+
+        // 30 x 4 = 120 の高精度ホイールでは 4 回目のみ 1 ステップ進む
+        for (var i = 0; i < 3; i++)
+        {
+            (steps, remainder) = FontSettingsHelper.ConsumeZoomWheelDelta(remainder, 30);
+            Assert.Equal(0, steps);
+        }
+        (steps, remainder) = FontSettingsHelper.ConsumeZoomWheelDelta(remainder, 30);
+        Assert.Equal(1, steps);
+        Assert.Equal(0, remainder);
+
+        // 通常ホイール 1 回 / 複数ノッチ縮小
+        Assert.Equal((1, 0), FontSettingsHelper.ConsumeZoomWheelDelta(0, 120));
+        Assert.Equal((-2, 0), FontSettingsHelper.ConsumeZoomWheelDelta(0, -240));
+
+        // 方向反転時は以前の端数を破棄する
+        Assert.Equal((0, -30), FontSettingsHelper.ConsumeZoomWheelDelta(90, -30));
+
+        // Delta=0 は現状維持
+        Assert.Equal((0, 45), FontSettingsHelper.ConsumeZoomWheelDelta(45, 0));
+    }
+
+    [Theory]
+    [InlineData("CodePreview", 11.25f, 11.0f)]
+    [InlineData("CodePreview", 14.25f, 14.0f)]
+    [InlineData("CodePreview", 17.25f, 17.0f)]
+    [InlineData("CodePreview", 9.75f, 10.0f)]
+    [InlineData("CodePreview", 12.75f, 13.0f)]
+    [InlineData("CodePreview", 3.0f, 6.0f)]
+    [InlineData("CodePreview", 50.0f, 36.0f)]
+    [InlineData("CodePreview", float.NaN, 9.5f)]
+    [InlineData("Ui", 11.25f, 11.0f)]
+    [InlineData("Grid", 9.75f, 10.0f)]
+    public void NormalizeFontDialogSize_RestoresIntegerPointSizeAndClamps(string kindName, float dialogSize, float expected)
+    {
+        var kind = Enum.Parse<FontTargetKind>(kindName);
+        Assert.Equal(expected, FontSettingsHelper.NormalizeFontDialogSize(dialogSize, kind));
     }
 
     [Fact]

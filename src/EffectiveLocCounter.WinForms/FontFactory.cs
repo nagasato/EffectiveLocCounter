@@ -9,6 +9,8 @@ namespace EffectiveLocCounter.WinForms;
 internal static class FontFactory
 {
     private static readonly object CacheLock = new();
+    private static readonly string CachedDefaultUiFamilyName = ResolveDefaultUiFamilyNameOnce();
+    private static readonly string CachedGenericMonospaceFamilyName = ResolveGenericMonospaceFamilyNameOnce();
     private static IReadOnlyList<string>? _cachedInstalledFamilies;
 
     public static IReadOnlyList<string> GetInstalledFontFamilyNames()
@@ -111,10 +113,22 @@ internal static class FontFactory
         oldFont.Dispose();
     }
 
+    private static string ResolveDefaultUiFamilyNameOnce()
+    {
+        using var defaultFont = SystemFonts.DefaultFont;
+        return defaultFont.Name;
+    }
+
+    private static string ResolveGenericMonospaceFamilyNameOnce()
+    {
+        using var monoFamily = FontFamily.GenericMonospace;
+        return monoFamily.Name;
+    }
+
     private static string GetFinalFallbackFamilyName(FontTargetKind kind) =>
         kind == FontTargetKind.CodePreview
-            ? FontFamily.GenericMonospace.Name
-            : SystemFonts.DefaultFont.FontFamily.Name;
+            ? CachedGenericMonospaceFamilyName
+            : CachedDefaultUiFamilyName;
 
     private static FontFamily TryCreateFontFamily(string familyName, FontTargetKind kind)
     {
@@ -124,9 +138,16 @@ internal static class FontFactory
         }
         catch (ArgumentException)
         {
-            return kind == FontTargetKind.CodePreview
-                ? new FontFamily(FontFamily.GenericMonospace.Name)
-                : new FontFamily(SystemFonts.DefaultFont.FontFamily.Name);
+            try
+            {
+                return new FontFamily(GetFinalFallbackFamilyName(kind));
+            }
+            catch (ArgumentException)
+            {
+                return kind == FontTargetKind.CodePreview
+                    ? FontFamily.GenericMonospace
+                    : FontFamily.GenericSansSerif;
+            }
         }
     }
 

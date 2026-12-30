@@ -30,9 +30,20 @@ public sealed class LinePreviewListView : ListView
         TextFormatFlags.VerticalCenter |
         TextFormatFlags.HorizontalCenter;
 
+    private const TextFormatFlags MeasureSingleCharFlags =
+        TextFormatFlags.NoPrefix |
+        TextFormatFlags.SingleLine |
+        TextFormatFlags.NoPadding;
+
+    private const int FullMeasureLineThreshold = 64;
+    private const int CandidateLineCount = 8;
+
     private IReadOnlyList<LineAnalysisInfo> _lines = [];
     private Font _monoFont;
     private Font _badgeFont;
+    private readonly int[] _asciiCharWidths = new int[LinePreviewTextHelper.AsciiCount];
+    private int _wideCharWidth = 14;
+    private int _zoomWheelDeltaRemainder;
     private readonly Dictionary<Color, SolidBrush> _brushCache = [];
     private readonly Pen _gridPen = new(Color.FromArgb(235, 235, 235));
 
@@ -63,6 +74,7 @@ public sealed class LinePreviewListView : ListView
             FontTargetKind.Ui,
             sizeOverride: FontSettingsHelper.ComputeBadgeFontSize(defaultCode.Size));
         Font = _monoFont;
+        RebuildCharWidthCache();
 
         Columns.Add("行", 62, HorizontalAlignment.Right);
         Columns.Add("判定", 104, HorizontalAlignment.Center);
@@ -150,6 +162,7 @@ public sealed class LinePreviewListView : ListView
             {
                 _monoFont = newMonoFont;
                 Font = newMonoFont;
+                RebuildCharWidthCache();
             }
 
             if (badgeChanged)
@@ -206,35 +219,124 @@ public sealed class LinePreviewListView : ListView
         Columns[1].Width = Math.Max(88, maxBadgeWidth + 22);
     }
 
+    private void RebuildCharWidthCache()
+    {
+        var maxSize = new Size(int.MaxValue, int.MaxValue);
+        for (var i = 0; i < LinePreviewTextHelper.AsciiCount; i++)
+        {
+            var ch = ((char)(LinePreviewTextHelper.AsciiMin + i)).ToString();
+            var width = TextRenderer.MeasureText(ch, _monoFont, maxSize, MeasureSingleCharFlags).Width;
+            _asciiCharWidths[i] = Math.Max(1, width);
+        }
+
+        _wideCharWidth = Math.Max(
+            1,
+            TextRenderer.MeasureText("あ", _monoFont, maxSize, MeasureSingleCharFlags).Width);
+    }
+
     private void UpdateCodeColumnWidth(IReadOnlyList<LineAnalysisInfo> lines)
     {
+        var minWidth = Math.Max(400, ClientSize.Width - Columns[0].Width - Columns[1].Width - 24);
         if (lines.Count == 0)
         {
-            Columns[2].Width = Math.Max(400, ClientSize.Width - Columns[0].Width - Columns[1].Width - 24);
+            Columns[2].Width = minWidth;
             return;
         }
 
-        // O(N) で最長表示幅の1行だけを特定し、TextRenderer.MeasureText を1回だけ呼ぶ
-        var longestLine = string.Empty;
-        var maxScore = 0;
-        foreach (var line in lines)
+        var maxSize = new Size(int.MaxValue, int.MaxValue);
+        var maxMeasuredWidth = 0;
+
+        if (lines.Count <= FullMeasureLineThreshold)
         {
-            var score = LinePreviewTextHelper.EstimateMonospaceColumns(line.Text);
-            if (score > maxScore)
+            for (var i = 0; i < lines.Count; i++)
             {
-                maxScore = score;
-                longestLine = line.Text;
+                var width = TextRenderer.MeasureText(
+                    LinePreviewTextHelper.ExpandTabs(lines[i].Text),
+                    _monoFont,
+                    maxSize,
+                    CodeDrawFlags).Width;
+                if (width > maxMeasuredWidth)
+                {
+                    maxMeasuredWidth = width;
+                }
+            }
+        }
+        else
+        {
+            // 大容量ファイルでは比例幅キャッシュによる概算幅上位候補と等幅最長行だけを実測する
+            Span<int> topIndices = stackalloc int[CandidateLineCount];
+            Span<int> topScores = stackalloc int[CandidateLineCount];
+            topIndices.Fill(-1);
+            topScores.Fill(-1);
+
+            var longestMonoIndex = -1;
+            var maxMonoScore = -1;
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var text = lines[i].Text;
+                var pxScore = LinePreviewTextHelper.EstimatePixelWidth(text, _asciiCharWidths, _wideCharWidth);
+                if (pxScore > topScores[CandidateLineCount - 1])
+                {
+                    var insertAt = CandidateLineCount - 1;
+                    while (insertAt > 0 && pxScore > topScores[insertAt - 1])
+                    {
+                        topScores[insertAt] = topScores[insertAt - 1];
+                        topIndices[insertAt] = topIndices[insertAt - 1];
+                        insertAt--;
+                    }
+                    topScores[insertAt] = pxScore;
+                    topIndices[insertAt] = i;
+                }
+
+                var monoScore = LinePreviewTextHelper.EstimateMonospaceColumns(text);
+                if (monoScore > maxMonoScore)
+                {
+                    maxMonoScore = monoScore;
+                    longestMonoIndex = i;
+                }
+            }
+
+            var monoIncluded = false;
+            for (var i = 0; i < CandidateLineCount; i++)
+            {
+                var idx = topIndices[i];
+                if (idx < 0)
+                {
+                    continue;
+                }
+
+                if (idx == longestMonoIndex)
+                {
+                    monoIncluded = true;
+                }
+
+                var width = TextRenderer.MeasureText(
+                    LinePreviewTextHelper.ExpandTabs(lines[idx].Text),
+                    _monoFont,
+                    maxSize,
+                    CodeDrawFlags).Width;
+                if (width > maxMeasuredWidth)
+                {
+                    maxMeasuredWidth = width;
+                }
+            }
+
+            if (longestMonoIndex >= 0 && !monoIncluded)
+            {
+                var width = TextRenderer.MeasureText(
+                    LinePreviewTextHelper.ExpandTabs(lines[longestMonoIndex].Text),
+                    _monoFont,
+                    maxSize,
+                    CodeDrawFlags).Width;
+                if (width > maxMeasuredWidth)
+                {
+                    maxMeasuredWidth = width;
+                }
             }
         }
 
-        var measured = TextRenderer.MeasureText(
-            LinePreviewTextHelper.ExpandTabs(longestLine),
-            _monoFont,
-            new Size(int.MaxValue, int.MaxValue),
-            CodeDrawFlags);
-
-        var minWidth = Math.Max(400, ClientSize.Width - Columns[0].Width - Columns[1].Width - 24);
-        Columns[2].Width = Math.Clamp(measured.Width + 32, minWidth, 12000);
+        Columns[2].Width = Math.Clamp(maxMeasuredWidth + 32, minWidth, 12000);
     }
 
     private void OnRetrieveVirtualItem(object? sender, RetrieveVirtualItemEventArgs e)
@@ -310,9 +412,15 @@ public sealed class LinePreviewListView : ListView
     {
         if ((ModifierKeys & Keys.Control) != 0 && e.Delta != 0)
         {
-            var notches = e.Delta / SystemInformation.MouseWheelScrollDelta;
-            var steps = notches != 0 ? notches : Math.Sign(e.Delta);
-            ZoomStepsRequested?.Invoke(this, steps);
+            var (steps, nextRemainder) = FontSettingsHelper.ConsumeZoomWheelDelta(
+                _zoomWheelDeltaRemainder,
+                e.Delta,
+                SystemInformation.MouseWheelScrollDelta);
+            _zoomWheelDeltaRemainder = nextRemainder;
+            if (steps != 0)
+            {
+                ZoomStepsRequested?.Invoke(this, steps);
+            }
             if (e is HandledMouseEventArgs hme)
             {
                 hme.Handled = true;
@@ -320,7 +428,14 @@ public sealed class LinePreviewListView : ListView
             return;
         }
 
+        _zoomWheelDeltaRemainder = 0;
         base.OnMouseWheel(e);
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        _zoomWheelDeltaRemainder = 0;
+        base.OnLostFocus(e);
     }
 
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
@@ -351,18 +466,21 @@ public sealed class LinePreviewListView : ListView
 
         if (e.KeyCode is Keys.Oemplus or Keys.Add)
         {
+            _zoomWheelDeltaRemainder = 0;
             ZoomStepsRequested?.Invoke(this, 1);
             e.Handled = true;
             e.SuppressKeyPress = true;
         }
         else if (e.KeyCode is Keys.OemMinus or Keys.Subtract)
         {
+            _zoomWheelDeltaRemainder = 0;
             ZoomStepsRequested?.Invoke(this, -1);
             e.Handled = true;
             e.SuppressKeyPress = true;
         }
         else if (e.KeyCode is Keys.D0 or Keys.NumPad0)
         {
+            _zoomWheelDeltaRemainder = 0;
             ZoomResetRequested?.Invoke(this, EventArgs.Empty);
             e.Handled = true;
             e.SuppressKeyPress = true;

@@ -48,4 +48,24 @@ public sealed class LinePreviewTextHelperTests
         Assert.Equal(expectedColumns, LinePreviewTextHelper.EstimateMonospaceColumns(input));
         Assert.Equal(expectedColumns, LinePreviewTextHelper.EstimateMonospaceColumns(expanded));
     }
+
+    [Fact]
+    public void EstimatePixelWidth_PrefersWiderProportionalLineAndHandlesTabsAndWideChars()
+    {
+        var widths = new int[LinePreviewTextHelper.AsciiCount];
+        Array.Fill(widths, 8);
+        widths[' ' - LinePreviewTextHelper.AsciiMin] = 4;
+        widths['i' - LinePreviewTextHelper.AsciiMin] = 3;
+        widths['W' - LinePreviewTextHelper.AsciiMin] = 14;
+
+        var narrowLong = new string('i', 40); // 120px
+        var wideShort = new string('W', 15);  // 210px
+
+        Assert.True(
+            LinePreviewTextHelper.EstimatePixelWidth(wideShort, widths, 16) >
+            LinePreviewTextHelper.EstimatePixelWidth(narrowLong, widths, 16));
+
+        // '\t' = 4 * 4 = 16, "あ" = 16, 'W' = 14, 'i' = 3 => 49
+        Assert.Equal(49, LinePreviewTextHelper.EstimatePixelWidth("\tあWi", widths, 16));
+    }
 }

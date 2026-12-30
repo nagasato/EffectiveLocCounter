@@ -143,7 +143,40 @@ internal static class FontSettingsHelper
     public static float ComputeZoomedCodePreviewSize(float currentSize, int deltaSteps)
     {
         var normalized = NormalizeSize(currentSize, FontTargetKind.CodePreview);
-        return NormalizeSize(normalized + (deltaSteps * CodePreviewZoomStep), FontTargetKind.CodePreview);
+        var raw = normalized + (deltaSteps * CodePreviewZoomStep);
+        var clamped = Math.Clamp(raw, CodePreviewMinSize, CodePreviewMaxSize);
+        return NormalizeSize(clamped, FontTargetKind.CodePreview);
+    }
+
+    public static (int Steps, int NewRemainder) ConsumeZoomWheelDelta(
+        int currentRemainder,
+        int delta,
+        int wheelDelta = 120)
+    {
+        if (delta == 0)
+        {
+            return (0, currentRemainder);
+        }
+
+        var unit = wheelDelta > 0 ? wheelDelta : 120;
+        var accumulated = (currentRemainder != 0 && Math.Sign(currentRemainder) != Math.Sign(delta))
+            ? (long)delta
+            : (long)currentRemainder + delta;
+
+        var steps = (int)(accumulated / unit);
+        var newRemainder = (int)(accumulated % unit);
+        return (steps, newRemainder);
+    }
+
+    public static float NormalizeFontDialogSize(float dialogSizeInPoints, FontTargetKind kind)
+    {
+        if (float.IsNaN(dialogSizeInPoints) || float.IsInfinity(dialogSizeInPoints) || dialogSizeInPoints <= 0f)
+        {
+            return NormalizeSize(dialogSizeInPoints, kind);
+        }
+
+        var roundedPoint = MathF.Round(dialogSizeInPoints, MidpointRounding.AwayFromZero);
+        return NormalizeSize(roundedPoint, kind);
     }
 
     public static FontSetting ResetCodePreviewSize(FontSetting current)

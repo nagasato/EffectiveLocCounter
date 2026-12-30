@@ -662,6 +662,20 @@ public sealed class RuleOptionsPanel : UserControl
                 }
 
                 var nextSize = FontSettingsHelper.NormalizeSize((float)_numSize.Value, _kind);
+                var normalizedDecimal = (decimal)nextSize;
+                if (_numSize.Value != normalizedDecimal)
+                {
+                    _updating = true;
+                    try
+                    {
+                        _numSize.Value = normalizedDecimal;
+                    }
+                    finally
+                    {
+                        _updating = false;
+                    }
+                }
+
                 if (MathF.Abs(_currentSetting.Size - nextSize) < 0.001f)
                 {
                     return;
@@ -808,7 +822,7 @@ public sealed class RuleOptionsPanel : UserControl
             var selected = new FontSetting
             {
                 FamilyName = dialog.Font.FontFamily.Name,
-                Size = dialog.Font.SizeInPoints,
+                Size = FontSettingsHelper.NormalizeFontDialogSize(dialog.Font.SizeInPoints, _kind),
                 Bold = dialog.Font.Bold,
                 Italic = dialog.Font.Italic
             };

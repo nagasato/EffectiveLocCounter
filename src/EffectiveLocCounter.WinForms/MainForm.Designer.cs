@@ -362,7 +362,7 @@ partial class MainForm
         gridToolbar.Padding = new Padding(6, 5, 6, 4);
         gridToolbar.Size = new Size(956, 36);
         gridToolbar.TabIndex = 1;
-        gridToolbar.WrapContents = false;
+        gridToolbar.WrapContents = true;
         // 
         // lblSearch
         // 
