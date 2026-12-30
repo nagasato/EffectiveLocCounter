@@ -1,44 +1,68 @@
 using System.Text;
-using EffectiveLocCounter.Core.Analyzers;
-using EffectiveLocCounter.Core.Analyzers.CSharp;
+using EffectiveLocCounter.Core.DependencyInjection;
 using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Presets;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 
 namespace EffectiveLocCounter.Cli;
 
-public static class CliRunner
+public static class CliExitCodes
 {
-    public static async Task<int> RunAsync(
-        string[] args,
+    public const int Success = 0;
+    public const int GeneralError = 1;
+    public const int InvalidArguments = 2;
+    public const int Canceled = 130;
+}
+
+public sealed class CliRunner
+{
+    private readonly DirectoryScanner _scanner;
+    private readonly SettingsStore _settingsStore;
+    private readonly TabularExporter _tabularExporter;
+    private readonly ILogger<CliRunner> _logger;
+
+    public CliRunner(
+        DirectoryScanner scanner,
+        SettingsStore settingsStore,
+        TabularExporter tabularExporter,
+        ILogger<CliRunner>? logger = null)
+    {
+        _scanner = scanner;
+        _settingsStore = settingsStore;
+        _tabularExporter = tabularExporter;
+        _logger = logger ?? NullLogger<CliRunner>.Instance;
+    }
+
+    public async Task<int> ExecuteAsync(
+        CliArguments cliArgs,
         TextWriter stdout,
         TextWriter stderr,
         CancellationToken cancellationToken = default)
     {
-        if (!CliArguments.TryParse(args, out var cliArgs, out var parseError))
-        {
-            await stderr.WriteLineAsync($"エラー: {parseError}").ConfigureAwait(false);
-            return 1;
-        }
-
         if (cliArgs.ShowHelp)
         {
             await stdout.WriteLineAsync(CliArguments.HelpText).ConfigureAwait(false);
-            return 0;
+            return CliExitCodes.Success;
         }
 
         AppSettings settings;
-        var settingsStore = new SettingsStore();
         if (!string.IsNullOrWhiteSpace(cliArgs.ConfigPath))
         {
             try
             {
-                settings = settingsStore.LoadStrict(cliArgs.ConfigPath);
+                settings = _settingsStore.LoadStrict(cliArgs.ConfigPath);
             }
             catch (Exception ex)
             {
+                _logger.LogError(ex, "設定ファイルの読み込みに失敗しました: {ConfigPath}", cliArgs.ConfigPath);
                 await stderr.WriteLineAsync($"設定ファイルの読み込みに失敗しました: {ex.Message}").ConfigureAwait(false);
-                return 1;
+                return CliExitCodes.GeneralError;
             }
         }
         else
@@ -69,17 +93,16 @@ public static class CliRunner
         var targetDir = cliArgs.TargetDirectory!;
         if (!Directory.Exists(targetDir))
         {
+            _logger.LogError("対象フォルダが見つかりません: {DirectoryPath}", targetDir);
             await stderr.WriteLineAsync($"エラー: 対象フォルダが見つかりません: {targetDir}").ConfigureAwait(false);
-            return 2;
+            return CliExitCodes.GeneralError;
         }
 
         try
         {
-            var registry = new AnalyzerRegistry([new CSharpLineAnalyzer()]);
-            var scanner = new DirectoryScanner(registry);
-            var summary = await scanner.ScanAsync(targetDir, analysisOptions, progress: null, cancellationToken).ConfigureAwait(false);
+            var summary = await _scanner.ScanAsync(targetDir, analysisOptions, progress: null, cancellationToken).ConfigureAwait(false);
 
-            if (summary.FailedFiles.Count > 0)
+            if (summary.FailedFiles.Count > 0 && !cliArgs.Quiet)
             {
                 await stderr.WriteLineAsync($"警告: {summary.FailedFiles.Count} 件のファイルをスキップしました。").ConfigureAwait(false);
                 foreach (var failed in summary.FailedFiles)
@@ -88,18 +111,20 @@ public static class CliRunner
                 }
             }
 
-            var exporter = new TabularExporter();
             if (!string.IsNullOrWhiteSpace(cliArgs.OutputPath))
             {
-                exporter.ExportToFile(summary, exportSettings, cliArgs.OutputPath);
-                await stderr.WriteLineAsync(
-                    $"完了: {summary.TotalFileCount} ファイル / 全体 {summary.TotalLines:N0} 行 / 実質 {summary.TotalEffectiveLines:N0} 行 → {cliArgs.OutputPath}")
-                    .ConfigureAwait(false);
+                _tabularExporter.ExportToFile(summary, exportSettings, cliArgs.OutputPath);
+                if (!cliArgs.Quiet)
+                {
+                    await stderr.WriteLineAsync(
+                        $"完了: {summary.TotalFileCount} ファイル / 全体 {summary.TotalLines:N0} 行 / 実質 {summary.TotalEffectiveLines:N0} 行 → {cliArgs.OutputPath}")
+                        .ConfigureAwait(false);
+                }
             }
             else
             {
                 // M-7: stdout 出力は既定 BOM なし（パイプライン破壊防止）
-                var text = exporter.ExportToString(summary, exportSettings);
+                var text = _tabularExporter.ExportToString(summary, exportSettings);
                 if (cliArgs.UseBom == true)
                 {
                     await stdout.WriteAsync('\uFEFF').ConfigureAwait(false);
@@ -107,18 +132,48 @@ public static class CliRunner
                 await stdout.WriteAsync(text).ConfigureAwait(false);
             }
 
-            return 0;
+            return CliExitCodes.Success;
         }
         catch (OperationCanceledException)
         {
+            _logger.LogWarning("解析がキャンセルされました: {DirectoryPath}", targetDir);
             await stderr.WriteLineAsync("解析がキャンセルされました。").ConfigureAwait(false);
-            return 2;
+            return CliExitCodes.Canceled;
         }
         catch (Exception ex)
         {
+            _logger.LogCritical(ex, "CLI 実行中に致命的エラーが発生しました: {DirectoryPath}", targetDir);
             await stderr.WriteLineAsync($"致命的エラー: {ex.Message}").ConfigureAwait(false);
-            return 2;
+            return CliExitCodes.GeneralError;
         }
+    }
+
+    public static async Task<int> RunAsync(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken = default)
+    {
+        if (!CliArguments.TryParse(args, out var cliArgs, out var parseError))
+        {
+            await stderr.WriteLineAsync($"エラー: {parseError}").ConfigureAwait(false);
+            return CliExitCodes.InvalidArguments;
+        }
+
+        if (cliArgs.ShowHelp)
+        {
+            await stdout.WriteLineAsync(CliArguments.HelpText).ConfigureAwait(false);
+            return CliExitCodes.Success;
+        }
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddEffectiveLocCounterCore();
+        services.AddSingleton<CliRunner>();
+
+        using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<CliRunner>();
+        return await runner.ExecuteAsync(cliArgs, stdout, stderr, cancellationToken).ConfigureAwait(false);
     }
 }
 
@@ -127,13 +182,89 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
+
+        if (!CliArguments.TryParse(args, out var cliArgs, out var parseError))
         {
-            e.Cancel = true;
-            cts.Cancel();
+            await Console.Error.WriteLineAsync($"エラー: {parseError}").ConfigureAwait(false);
+            return CliExitCodes.InvalidArguments;
+        }
+
+        if (cliArgs.ShowHelp)
+        {
+            await Console.Out.WriteLineAsync(CliArguments.HelpText).ConfigureAwait(false);
+            return CliExitCodes.Success;
+        }
+
+        var levels = CliLogLevelResolver.ResolveLevels(cliArgs);
+        var rootLevelSwitch = new LoggingLevelSwitch(levels.RootLevel);
+        var consoleLevelSwitch = new LoggingLevelSwitch(levels.ConsoleLevel);
+        var logFilePath = CliLogLevelResolver.GetDefaultLogFilePath();
+
+        Log.Logger = new LoggerConfiguration()
+            .MinimumLevel.ControlledBy(rootLevelSwitch)
+            .Enrich.FromLogContext()
+            .WriteTo.Console(
+                levelSwitch: consoleLevelSwitch,
+                standardErrorFromLevel: LogEventLevel.Verbose,
+                outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}")
+            .WriteTo.File(
+                logFilePath,
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: 14,
+                buffered: false,
+                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}")
+            .CreateLogger();
+
+        using var cts = new CancellationTokenSource();
+        var cancelPressCount = 0;
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            var count = Interlocked.Increment(ref cancelPressCount);
+            if (count == 1)
+            {
+                e.Cancel = true;
+                Log.Warning("Ctrl+C を検知しました。現在の処理をキャンセルしています...（もう一度押すと強制終了します）");
+                cts.Cancel();
+            }
+            else
+            {
+                e.Cancel = false;
+            }
         };
 
-        return await CliRunner.RunAsync(args, Console.Out, Console.Error, cts.Token).ConfigureAwait(false);
+        Console.CancelKeyPress += cancelHandler;
+
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddLogging(builder =>
+            {
+                builder.ClearProviders();
+                builder.SetMinimumLevel(LogLevel.Trace);
+                builder.AddSerilog(Log.Logger, dispose: false);
+            });
+            services.AddEffectiveLocCounterCore();
+            services.AddSingleton<CliRunner>();
+
+            using var provider = services.BuildServiceProvider();
+            var runner = provider.GetRequiredService<CliRunner>();
+            return await runner.ExecuteAsync(cliArgs, Console.Out, Console.Error, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await Console.Error.WriteLineAsync("解析がキャンセルされました。").ConfigureAwait(false);
+            return CliExitCodes.Canceled;
+        }
+        catch (Exception ex)
+        {
+            Log.Fatal(ex, "予期しないエラーにより CLI が異常終了しました。");
+            await Console.Error.WriteLineAsync($"致命的エラー: {ex.Message}").ConfigureAwait(false);
+            return CliExitCodes.GeneralError;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+            await Log.CloseAndFlushAsync().ConfigureAwait(false);
+        }
     }
 }
