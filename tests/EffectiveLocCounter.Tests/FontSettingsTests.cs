@@ -147,6 +147,16 @@ public sealed class FontSettingsTests
         Assert.Equal(32, FontSettingsHelper.ComputeGridRowHeight(24));
     }
 
+    [Theory]
+    [InlineData(88, 40, 88)]
+    [InlineData(82, 66, 104)]
+    [InlineData(88, 300, 220)]
+    [InlineData(96, -10, 96)]
+    public void ComputeGridColumnWidth_ExpandsForHeaderAndCapsAtMax(int baseWidth, int measuredHeaderWidth, int expected)
+    {
+        Assert.Equal(expected, FontSettingsHelper.ComputeGridColumnWidth(baseWidth, measuredHeaderWidth));
+    }
+
     [Fact]
     public void MergeImportedDisplaySettings_KeepsCurrentWhenNullAndNormalizesWhenPresent()
     {

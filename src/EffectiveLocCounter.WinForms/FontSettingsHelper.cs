@@ -30,6 +30,9 @@ internal static class FontSettingsHelper
     public const float UiMaxSize = 18.0f;
     public const float UiDefaultSize = 9.0f;
 
+    public const int GridHeaderHorizontalPadding = 38;
+    public const int GridMaxAutoColumnWidth = 220;
+
     public static readonly IReadOnlyList<string> DefaultCodePreviewFamilies =
         ["Cascadia Mono", "Consolas", "BIZ UDGothic", "MS Gothic"];
 
@@ -200,4 +203,11 @@ internal static class FontSettingsHelper
 
     public static int ComputeGridRowHeight(int fontHeight)
         => Math.Max(22, fontHeight + 8);
+
+    public static int ComputeGridColumnWidth(int baseWidth, int measuredHeaderTextWidth)
+    {
+        var required = Math.Max(0, measuredHeaderTextWidth) + GridHeaderHorizontalPadding;
+        var clampedRequired = Math.Min(required, GridMaxAutoColumnWidth);
+        return Math.Max(baseWidth, clampedRequired);
+    }
 }

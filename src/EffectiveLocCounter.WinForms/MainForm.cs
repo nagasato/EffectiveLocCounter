@@ -38,6 +38,7 @@ public partial class MainForm : Form
         InitializeComponent();
         // AutoGenerateColumns は [Browsable(false)] のため Designer 保存で消えないようここで設定する
         grid.AutoGenerateColumns = false;
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
 
         // 保存済み設定の復元
         var settings = SettingsStore.LoadOrDefault();
@@ -819,6 +820,7 @@ public partial class MainForm : Form
                 grid.Font = newGridFont;
                 grid.DefaultCellStyle.Font = newGridFont;
                 grid.ColumnHeadersDefaultCellStyle.Font = newGridFont;
+                grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
             }
             if (gridBoldChanged)
             {
@@ -829,6 +831,7 @@ public partial class MainForm : Form
                 grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
                 var rowHeight = FontSettingsHelper.ComputeGridRowHeight(activeGridFont.Height);
                 grid.RowTemplate.Height = rowHeight;
+                UpdateGridColumnWidthsForHeaders(activeGridFont);
                 grid.AutoResizeColumnHeadersHeight();
             }
 
@@ -865,6 +868,23 @@ public partial class MainForm : Form
         {
             oldGridBoldFont.Dispose();
         }
+    }
+
+    private void UpdateGridColumnWidthsForHeaders(Font headerFont)
+    {
+        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        var maxSize = new Size(int.MaxValue, int.MaxValue);
+
+        int MeasureWidth(DataGridViewColumn column)
+            => TextRenderer.MeasureText(column.HeaderText, headerFont, maxSize, flags).Width;
+
+        colTotalLines.Width = FontSettingsHelper.ComputeGridColumnWidth(88, MeasureWidth(colTotalLines));
+        colEffectiveLines.Width = FontSettingsHelper.ComputeGridColumnWidth(88, MeasureWidth(colEffectiveLines));
+        colEffectiveRatioPercent.Width = FontSettingsHelper.ComputeGridColumnWidth(82, MeasureWidth(colEffectiveRatioPercent));
+        colEncoding.Width = FontSettingsHelper.ComputeGridColumnWidth(96, MeasureWidth(colEncoding));
+        colFileName.Width = Math.Max(
+            colFileName.Width,
+            FontSettingsHelper.ComputeGridColumnWidth(200, MeasureWidth(colFileName)));
     }
 
     private void DisposeManagedFonts()
