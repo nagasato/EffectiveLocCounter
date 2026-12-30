@@ -5,18 +5,23 @@ using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Services;
 using EffectiveLocCounter.WinForms.Controls;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EffectiveLocCounter.WinForms;
 
 public partial class MainForm : Form
 {
-    private readonly AnalyzerRegistry _registry;
     private readonly DirectoryScanner _scanner;
+    private readonly SettingsStore _settingsStore;
+    private readonly TabularExporter _tabularExporter;
+    private readonly ScanLifecycleCoordinator _lifecycle;
+    private readonly ILogger<MainForm> _logger;
 
     private DirectoryAnalysisSummary? _lastSummary;
     private IReadOnlyList<FileAnalysisResult> _displayedFiles = [];
     private IReadOnlyList<LineAnalysisInfo> _currentPreviewAllLines = [];
-    private readonly ScanLifecycleCoordinator _lifecycle = new();
     private readonly GridViewState _gridViewState = new();
     private bool _suppressSelectionChanged;
     private readonly string? _startupFolder;
@@ -25,15 +30,32 @@ public partial class MainForm : Form
     private Font? _gridFont;
     private Font? _gridBoldFont;
 
-    public MainForm() : this(null)
+    public MainForm()
+        : this(
+            new DirectoryScanner(new AnalyzerRegistry([new CSharpLineAnalyzer()])),
+            new SettingsStore(),
+            new TabularExporter(),
+            new ScanLifecycleCoordinator(),
+            new StartupOptions(null),
+            NullLogger<MainForm>.Instance)
     {
     }
 
-    public MainForm(string? startupFolder)
+    [ActivatorUtilitiesConstructor]
+    internal MainForm(
+        DirectoryScanner scanner,
+        SettingsStore settingsStore,
+        TabularExporter tabularExporter,
+        ScanLifecycleCoordinator lifecycle,
+        StartupOptions startupOptions,
+        ILogger<MainForm> logger)
     {
-        _startupFolder = startupFolder;
-        _registry = new AnalyzerRegistry([new CSharpLineAnalyzer()]);
-        _scanner = new DirectoryScanner(_registry);
+        _scanner = scanner;
+        _settingsStore = settingsStore;
+        _tabularExporter = tabularExporter;
+        _lifecycle = lifecycle;
+        _logger = logger;
+        _startupFolder = startupOptions.StartupFolder;
 
         InitializeComponent();
         // AutoGenerateColumns は [Browsable(false)] のため Designer 保存で消えないようここで設定する
@@ -41,14 +63,14 @@ public partial class MainForm : Form
         grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
 
         // 保存済み設定の復元
-        var settings = new SettingsStore().LoadOrDefault();
+        var settings = _settingsStore.LoadOrDefault();
         optionsPanel.LoadFromSettings(settings);
         var initialDisplay = FontSettingsHelper.NormalizeDisplaySettings(settings.Display);
         optionsPanel.LoadDisplaySettings(initialDisplay);
         ApplyDisplaySettings(initialDisplay);
-        if (!string.IsNullOrWhiteSpace(startupFolder))
+        if (!string.IsNullOrWhiteSpace(_startupFolder))
         {
-            txtFolder.Text = startupFolder;
+            txtFolder.Text = _startupFolder;
         }
         else if (!string.IsNullOrWhiteSpace(settings.LastTargetDirectory))
         {
@@ -322,6 +344,7 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "解析中にエラーが発生しました: {DirectoryPath}", targetDir);
             if (CanUpdateUi() && _lifecycle.IsActiveScan(scanOp))
             {
                 restorePreviousPreview = true;
@@ -583,6 +606,7 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
+            _logger.LogWarning(ex, "プレビュー読込中にエラーが発生しました: {FilePath}", targetFile.FullPath);
             if (CanUpdateUi() && _lifecycle.IsActivePreview(previewOp) && !ct.IsCancellationRequested)
             {
                 ClearPreviewContent();
@@ -644,7 +668,7 @@ public partial class MainForm : Form
 
         var exportSettings = optionsPanel.BuildExportSettings();
         // M-7: クリップボードコピーはBOMなし
-        var text = new TabularExporter().ExportToString(files, exportSettings);
+        var text = _tabularExporter.ExportToString(files, exportSettings);
         Clipboard.SetText(text);
         lblProgress.Text = $"クリップボードに {exportSettings.Format.ToString().ToUpperInvariant()} 形式でコピーしました（{files.Count:N0}件）";
     }
@@ -682,12 +706,13 @@ public partial class MainForm : Form
                     exportSettings.Format = ExportFormat.Tsv;
                 }
 
-                new TabularExporter().ExportToFile(files, exportSettings, dialog.FileName);
+                _tabularExporter.ExportToFile(files, exportSettings, dialog.FileName);
                 lblProgress.Text = $"保存しました: {dialog.FileName}";
                 SaveCurrentSettingsQuietly();
             }
             catch (Exception ex)
             {
+                _logger.LogError(ex, "解析結果ファイルの保存に失敗しました: {OutputPath}", dialog.FileName);
                 MessageBox.Show(this, $"ファイルの保存に失敗しました:\n{ex.Message}", "保存エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -708,11 +733,12 @@ public partial class MainForm : Form
             try
             {
                 var settings = optionsPanel.BuildAppSettings(txtFolder.Text.Trim());
-                new SettingsStore().Save(settings, dialog.FileName);
+                _settingsStore.Save(settings, dialog.FileName);
                 lblProgress.Text = $"設定JSONを保存しました: {dialog.FileName}";
             }
             catch (Exception ex)
             {
+                _logger.LogError(ex, "設定JSONのエクスポートに失敗しました: {SettingsPath}", dialog.FileName);
                 MessageBox.Show(this, $"設定の保存に失敗しました:\n{ex.Message}", "エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -730,7 +756,7 @@ public partial class MainForm : Form
         {
             try
             {
-                var loaded = new SettingsStore().LoadStrict(dialog.FileName);
+                var loaded = _settingsStore.LoadStrict(dialog.FileName);
                 var currentDisplay = optionsPanel.BuildDisplaySettings();
                 var mergedDisplay = FontSettingsHelper.MergeImportedDisplaySettings(currentDisplay, loaded.Display);
                 optionsPanel.LoadFromSettings(loaded);
@@ -741,6 +767,7 @@ public partial class MainForm : Form
             }
             catch (Exception ex)
             {
+                _logger.LogError(ex, "設定JSONのインポートに失敗しました: {SettingsPath}", dialog.FileName);
                 MessageBox.Show(this, $"設定の読み込みに失敗しました:\n{ex.Message}", "エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -904,11 +931,12 @@ public partial class MainForm : Form
         try
         {
             var settings = optionsPanel.BuildAppSettings(txtFolder.Text.Trim());
-            new SettingsStore().Save(settings);
+            _settingsStore.Save(settings);
         }
-        catch
+        catch (Exception ex)
         {
             // 設定保存失敗でアプリ終了を妨げない
+            _logger.LogWarning(ex, "設定ファイルの自動保存に失敗しました。");
         }
     }
 

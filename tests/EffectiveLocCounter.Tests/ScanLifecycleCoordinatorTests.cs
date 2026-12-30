@@ -1,4 +1,6 @@
 using EffectiveLocCounter.WinForms;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace EffectiveLocCounter.Tests;
 
@@ -176,5 +178,23 @@ public sealed class ScanLifecycleCoordinatorTests
 
         var canceledEx = Record.Exception(() => Assert.True(canceledScan.Token.IsCancellationRequested));
         Assert.Null(canceledEx);
+    }
+
+    [Fact]
+    public void Coordinator_LogsLifecycleTransitionsAndReentrancyRejection()
+    {
+        var logger = new FakeLogger<ScanLifecycleCoordinator>();
+        var coordinator = new ScanLifecycleCoordinator(logger);
+
+        var first = coordinator.TryBeginScan();
+        Assert.NotNull(first);
+        Assert.Null(coordinator.TryBeginScan());
+        coordinator.CancelActiveScan();
+        Assert.True(coordinator.CompleteScan(first));
+        coordinator.BeginClosing();
+
+        var records = logger.Collector.GetSnapshot();
+        Assert.All(records, r => Assert.Equal(LogLevel.Debug, r.Level));
+        Assert.True(records.Count >= 4);
     }
 }
