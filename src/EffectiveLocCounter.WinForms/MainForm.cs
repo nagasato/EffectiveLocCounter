@@ -709,6 +709,8 @@ public partial class MainForm : Form
         }
 
         var lines = _lastSummary.FailedFiles.Select(f => $"[{f.ReasonCode}] {f.FullPath}\r\n  {f.Message}");
+        // 子コントロールを持つ form を先に破棄してから font を破棄するため、font を先に宣言する
+        using var font = new Font("Consolas", 9f);
         using var form = new Form
         {
             Text = $"スキップ・エラーファイル一覧（{_lastSummary.FailedFiles.Count:N0}件）",
@@ -722,7 +724,7 @@ public partial class MainForm : Form
             ReadOnly = true,
             ScrollBars = ScrollBars.Both,
             WordWrap = false,
-            Font = new Font("Consolas", 9f),
+            Font = font,
             Text = string.Join("\r\n\r\n", lines)
         };
         form.Controls.Add(txt);
