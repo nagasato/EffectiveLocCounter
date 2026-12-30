@@ -13,16 +13,12 @@ internal static class Program
         var logDirectoryPath = GetDefaultLogDirectory();
         var logFilePath = Path.Combine(logDirectoryPath, "app-.log");
 
-        Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.Information()
-            .Enrich.FromLogContext()
-            .WriteTo.Debug()
-            .WriteTo.File(
+        Log.Logger = WinFormsLoggingConfigurator
+            .BuildLoggerConfiguration(
+                AppContext.BaseDirectory,
                 logFilePath,
-                rollingInterval: RollingInterval.Day,
-                retainedFileCountLimit: 14,
-                buffered: false,
-                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}")
+                out _,
+                configureAdditionalDefaultSinks: static cfg => cfg.WriteTo.Debug())
             .CreateLogger();
 
         ApplicationConfiguration.Initialize();

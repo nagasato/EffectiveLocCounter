@@ -7,8 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Serilog;
-using Serilog.Core;
-using Serilog.Events;
 
 namespace EffectiveLocCounter.Cli;
 
@@ -195,24 +193,16 @@ public static class Program
             return CliExitCodes.Success;
         }
 
-        var levels = CliLogLevelResolver.ResolveLevels(cliArgs);
-        var rootLevelSwitch = new LoggingLevelSwitch(levels.RootLevel);
-        var consoleLevelSwitch = new LoggingLevelSwitch(levels.ConsoleLevel);
         var logFilePath = CliLogLevelResolver.GetDefaultLogFilePath();
 
-        Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.ControlledBy(rootLevelSwitch)
-            .Enrich.FromLogContext()
-            .WriteTo.Console(
-                levelSwitch: consoleLevelSwitch,
-                standardErrorFromLevel: LogEventLevel.Verbose,
-                outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}")
-            .WriteTo.File(
+        Log.Logger = CliLoggingConfigurator
+            .BuildLoggerConfiguration(
+                AppContext.BaseDirectory,
                 logFilePath,
-                rollingInterval: RollingInterval.Day,
-                retainedFileCountLimit: 14,
-                buffered: false,
-                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}")
+                cliArgs,
+                out _,
+                out _,
+                out _)
             .CreateLogger();
 
         using var cts = new CancellationTokenSource();
