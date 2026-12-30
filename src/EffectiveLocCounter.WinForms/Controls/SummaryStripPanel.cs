@@ -26,7 +26,13 @@ public sealed class SummaryStripPanel : UserControl
         Text = "⚠ 設定変更あり（再解析で一覧・プレビューに反映）"
     };
 
-    private readonly FlowLayoutPanel _flow;
+    private readonly FlowLayoutPanel _flow = new()
+    {
+        Dock = DockStyle.Fill,
+        FlowDirection = FlowDirection.LeftToRight,
+        WrapContents = true,
+        Padding = new Padding(6, 2, 6, 2)
+    };
     private int _lastLayoutWidth = -1;
 
     public event EventHandler? FailedLinkClicked;
@@ -37,14 +43,6 @@ public sealed class SummaryStripPanel : UserControl
         Dock = DockStyle.Top;
         BackColor = Color.FromArgb(245, 247, 250);
         BorderStyle = BorderStyle.FixedSingle;
-
-        _flow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
-            Padding = new Padding(6, 2, 6, 2)
-        };
 
         _lblEffective.Font = _effectiveFont;
         _lnkFailed.LinkClicked += (_, _) => FailedLinkClicked?.Invoke(this, EventArgs.Empty);
@@ -139,6 +137,11 @@ public sealed class SummaryStripPanel : UserControl
 
     private void UpdateLayoutHeight()
     {
+        if (IsDisposed || Disposing || _flow is null || _flow.IsDisposed)
+        {
+            return;
+        }
+
         var width = ClientSize.Width;
         if (width <= 0)
         {
