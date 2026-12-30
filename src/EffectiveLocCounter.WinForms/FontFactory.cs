@@ -1,0 +1,120 @@
+using System.Drawing.Text;
+using EffectiveLocCounter.Core.Models;
+
+namespace EffectiveLocCounter.WinForms;
+
+/// <summary>
+/// インストール済みフォントの取得と、フォールバック付きの安全な <see cref="Font"/> 生成ファクトリ。
+/// </summary>
+internal static class FontFactory
+{
+    private static readonly object CacheLock = new();
+    private static IReadOnlyList<string>? _cachedInstalledFamilies;
+
+    public static IReadOnlyList<string> GetInstalledFontFamilyNames()
+    {
+        if (_cachedInstalledFamilies is not null)
+        {
+            return _cachedInstalledFamilies;
+        }
+
+        lock (CacheLock)
+        {
+            if (_cachedInstalledFamilies is not null)
+            {
+                return _cachedInstalledFamilies;
+            }
+
+            using var collection = new InstalledFontCollection();
+            var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var family in collection.Families)
+            {
+                if (!string.IsNullOrWhiteSpace(family.Name))
+                {
+                    names.Add(family.Name);
+                }
+                family.Dispose();
+            }
+
+            _cachedInstalledFamilies = names.ToArray();
+            return _cachedInstalledFamilies;
+        }
+    }
+
+    public static string ResolveDisplayFamilyName(FontSetting setting, FontTargetKind kind)
+    {
+        var installed = GetInstalledFontFamilyNames();
+        var fallbackChain = FontSettingsHelper.GetFallbackChain(kind);
+        var finalFallback = GetFinalFallbackFamilyName(kind);
+        return FontSettingsHelper.ResolveInstalledFamily(setting.FamilyName, installed, fallbackChain, finalFallback);
+    }
+
+    public static Font CreateFont(
+        FontSetting setting,
+        FontTargetKind kind,
+        bool forceBold = false,
+        float? sizeOverride = null)
+    {
+        var size = sizeOverride.HasValue
+            ? Math.Max(6.0f, sizeOverride.Value)
+            : FontSettingsHelper.NormalizeSize(setting.Size, kind);
+
+        var requestedStyle = FontStyle.Regular;
+        if (setting.Bold || forceBold)
+        {
+            requestedStyle |= FontStyle.Bold;
+        }
+        if (setting.Italic)
+        {
+            requestedStyle |= FontStyle.Italic;
+        }
+
+        var resolvedName = ResolveDisplayFamilyName(setting, kind);
+        using var family = TryCreateFontFamily(resolvedName, kind);
+        var availableStyle = ResolveAvailableStyle(family, requestedStyle);
+        return new Font(family, size, availableStyle, GraphicsUnit.Point);
+    }
+
+    private static string GetFinalFallbackFamilyName(FontTargetKind kind) =>
+        kind == FontTargetKind.CodePreview
+            ? FontFamily.GenericMonospace.Name
+            : SystemFonts.DefaultFont.FontFamily.Name;
+
+    private static FontFamily TryCreateFontFamily(string familyName, FontTargetKind kind)
+    {
+        try
+        {
+            return new FontFamily(familyName);
+        }
+        catch (ArgumentException)
+        {
+            return kind == FontTargetKind.CodePreview
+                ? new FontFamily(FontFamily.GenericMonospace.Name)
+                : new FontFamily(SystemFonts.DefaultFont.FontFamily.Name);
+        }
+    }
+
+    private static FontStyle ResolveAvailableStyle(FontFamily family, FontStyle requestedStyle)
+    {
+        FontStyle[] candidates =
+        [
+            requestedStyle,
+            requestedStyle & ~FontStyle.Italic,
+            requestedStyle & ~FontStyle.Bold,
+            FontStyle.Regular,
+            FontStyle.Bold,
+            FontStyle.Italic,
+            FontStyle.Bold | FontStyle.Italic
+        ];
+
+        foreach (var style in candidates)
+        {
+            if (family.IsStyleAvailable(style))
+            {
+                return style;
+            }
+        }
+
+        return FontStyle.Regular;
+    }
+}

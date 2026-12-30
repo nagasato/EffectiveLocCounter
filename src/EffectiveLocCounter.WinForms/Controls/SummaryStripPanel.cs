@@ -1,4 +1,5 @@
 using System.Globalization;
+using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Services;
 
 namespace EffectiveLocCounter.WinForms.Controls;
@@ -8,7 +9,7 @@ namespace EffectiveLocCounter.WinForms.Controls;
 /// </summary>
 public sealed class SummaryStripPanel : UserControl
 {
-    private readonly Font _effectiveFont = new("Yu Gothic UI", 9.5f, FontStyle.Bold);
+    private Font _effectiveFont = new("Yu Gothic UI", 9.5f, FontStyle.Bold);
     private readonly Label _lblFiles = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
     private readonly Label _lblTotal = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
     private readonly Label _lblEffective = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), ForeColor = Color.FromArgb(21, 101, 192) };
@@ -91,6 +92,20 @@ public sealed class SummaryStripPanel : UserControl
     public void SetDirtyWarning(bool isDirty)
     {
         _lblDirty.Visible = isDirty;
+    }
+
+    public void ApplyUiFont(FontSetting uiSetting)
+    {
+        var newFont = FontFactory.CreateFont(
+            uiSetting,
+            FontTargetKind.Ui,
+            forceBold: true,
+            sizeOverride: FontSettingsHelper.ComputeSummaryEffectiveFontSize(uiSetting.Size));
+        var oldFont = _effectiveFont;
+        _effectiveFont = newFont;
+        _lblEffective.Font = newFont;
+        Height = Math.Max(36, newFont.Height + 18);
+        oldFont.Dispose();
     }
 
     protected override void Dispose(bool disposing)

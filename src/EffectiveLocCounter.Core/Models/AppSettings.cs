@@ -19,6 +19,7 @@ public sealed class AppSettings
     public RuleSettings Rules { get; set; } = new();
     public FilterSettings Filters { get; set; } = new();
     public ExportSettings Export { get; set; } = new();
+    public DisplaySettings? Display { get; set; }
 
     public AnalysisOptions ToAnalysisOptions() => new()
     {
@@ -111,4 +112,39 @@ public sealed class ExportSettings
     public bool IncludeBreakdownColumns { get; set; } = false;
     public bool IncludeTotalRow { get; set; } = false;
     public bool UseUtf8BomForFile { get; set; } = true;
+}
+
+public sealed class DisplaySettings
+{
+    public FontSetting CodePreviewFont { get; set; } = FontSetting.CreateDefaultCodePreview();
+    public FontSetting GridFont { get; set; } = FontSetting.CreateDefaultGrid();
+    public FontSetting UiFont { get; set; } = FontSetting.CreateDefaultUi();
+
+    public DisplaySettings Clone() => new()
+    {
+        CodePreviewFont = CodePreviewFont.Clone(),
+        GridFont = GridFont.Clone(),
+        UiFont = UiFont.Clone()
+    };
+}
+
+public sealed class FontSetting
+{
+    /// <summary>フォントファミリー名。空または空白の場合は環境に応じた既定フォントを使用する。</summary>
+    public string FamilyName { get; set; } = string.Empty;
+    public float Size { get; set; } = 9.0f;
+    public bool Bold { get; set; }
+    public bool Italic { get; set; }
+
+    public static FontSetting CreateDefaultCodePreview() => new() { FamilyName = string.Empty, Size = 9.5f };
+    public static FontSetting CreateDefaultGrid() => new() { FamilyName = string.Empty, Size = 9.0f };
+    public static FontSetting CreateDefaultUi() => new() { FamilyName = string.Empty, Size = 9.0f };
+
+    public FontSetting Clone() => new()
+    {
+        FamilyName = FamilyName,
+        Size = Size,
+        Bold = Bold,
+        Italic = Italic
+    };
 }
