@@ -111,3 +111,9 @@ dotnet run --project src/EffectiveLocCounter.Cli -- ./src --preset basic
 14. 定数・単純フィールド宣言
 15. 記号・括弧のみの行（`{`, `}`, `(`, `)`, `[`, `]`, `;`, `,`）
 16. ロジック（既定・カウント対象）
+
+---
+
+## ライセンス
+
+本ソフトウェアは [MIT License](LICENSE) のもとで公開されています。
