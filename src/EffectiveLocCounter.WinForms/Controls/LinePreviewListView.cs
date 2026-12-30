@@ -112,15 +112,51 @@ public sealed class LinePreviewListView : ListView
             FontTargetKind.Ui,
             sizeOverride: FontSettingsHelper.ComputeBadgeFontSize(codeSetting.Size));
 
-        var oldMonoFont = _monoFont;
-        var oldBadgeFont = _badgeFont;
+        var monoChanged = FontFactory.ShouldReplaceFont(_monoFont, newMonoFont);
+        var badgeChanged = FontFactory.ShouldReplaceFont(_badgeFont, newBadgeFont);
+
+        if (!monoChanged && !badgeChanged)
+        {
+            newMonoFont.Dispose();
+            newBadgeFont.Dispose();
+            return;
+        }
+
+        Font? oldMonoFont = null;
+        Font? oldBadgeFont = null;
+
+        if (monoChanged)
+        {
+            oldMonoFont = _monoFont;
+        }
+        else
+        {
+            newMonoFont.Dispose();
+        }
+
+        if (badgeChanged)
+        {
+            oldBadgeFont = _badgeFont;
+        }
+        else
+        {
+            newBadgeFont.Dispose();
+        }
 
         BeginUpdate();
         try
         {
-            _monoFont = newMonoFont;
-            _badgeFont = newBadgeFont;
-            Font = newMonoFont;
+            if (monoChanged)
+            {
+                _monoFont = newMonoFont;
+                Font = newMonoFont;
+            }
+
+            if (badgeChanged)
+            {
+                _badgeFont = newBadgeFont;
+            }
+
             UpdateLineNumberAndBadgeColumnWidths();
             UpdateCodeColumnWidth(_lines);
         }
@@ -129,8 +165,8 @@ public sealed class LinePreviewListView : ListView
             EndUpdate();
         }
 
-        oldMonoFont.Dispose();
-        oldBadgeFont.Dispose();
+        FontFactory.DisposeIfUnused(oldMonoFont, this);
+        oldBadgeFont?.Dispose();
         Invalidate();
     }
 

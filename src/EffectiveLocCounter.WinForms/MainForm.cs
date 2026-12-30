@@ -786,33 +786,54 @@ public partial class MainForm : Form
         var newGridFont = FontFactory.CreateFont(normalized.GridFont, FontTargetKind.Grid);
         var newGridBoldFont = FontFactory.CreateFont(normalized.GridFont, FontTargetKind.Grid, forceBold: true);
 
-        var oldUiFont = _uiFont;
-        var oldUiBoldFont = _uiBoldFont;
-        var oldGridFont = _gridFont;
-        var oldGridBoldFont = _gridBoldFont;
+        var uiChanged = FontFactory.ShouldReplaceFont(_uiFont, newUiFont);
+        var uiBoldChanged = FontFactory.ShouldReplaceFont(_uiBoldFont, newUiBoldFont);
+        var gridChanged = FontFactory.ShouldReplaceFont(_gridFont, newGridFont);
+        var gridBoldChanged = FontFactory.ShouldReplaceFont(_gridBoldFont, newGridBoldFont);
+
+        Font? oldUiFont = null;
+        Font? oldUiBoldFont = null;
+        Font? oldGridFont = null;
+        Font? oldGridBoldFont = null;
+
+        if (uiChanged) oldUiFont = _uiFont; else newUiFont.Dispose();
+        if (uiBoldChanged) oldUiBoldFont = _uiBoldFont; else newUiBoldFont.Dispose();
+        if (gridChanged) oldGridFont = _gridFont; else newGridFont.Dispose();
+        if (gridBoldChanged) oldGridBoldFont = _gridBoldFont; else newGridBoldFont.Dispose();
+
+        var activeGridFont = gridChanged ? newGridFont : _gridFont!;
 
         SuspendLayout();
         try
         {
             // 1. UI 全体（先に適用し、Grid / コードプレビューの継承上書きを防ぐ）
-            Font = newUiFont;
-            lblPreviewFile.Font = newUiBoldFont;
+            if (uiChanged) Font = newUiFont;
+            if (uiBoldChanged) lblPreviewFile.Font = newUiBoldFont;
             summaryStrip.ApplyUiFont(normalized.UiFont);
             optionsPanel.ApplyUiFont(normalized.UiFont);
 
             // 2. 一覧 (Grid)
-            grid.Font = newGridFont;
-            grid.DefaultCellStyle.Font = newGridFont;
-            grid.ColumnHeadersDefaultCellStyle.Font = newGridFont;
-            colEffectiveLines.DefaultCellStyle.Font = newGridBoldFont;
-            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-            var rowHeight = FontSettingsHelper.ComputeGridRowHeight(newGridFont.Height);
-            grid.RowTemplate.Height = rowHeight;
-            foreach (DataGridViewRow row in grid.Rows)
+            if (gridChanged)
             {
-                row.Height = rowHeight;
+                grid.Font = newGridFont;
+                grid.DefaultCellStyle.Font = newGridFont;
+                grid.ColumnHeadersDefaultCellStyle.Font = newGridFont;
             }
-            grid.AutoResizeColumnHeadersHeight();
+            if (gridBoldChanged)
+            {
+                colEffectiveLines.DefaultCellStyle.Font = newGridBoldFont;
+            }
+            if (gridChanged || gridBoldChanged)
+            {
+                grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+                var rowHeight = FontSettingsHelper.ComputeGridRowHeight(activeGridFont.Height);
+                grid.RowTemplate.Height = rowHeight;
+                foreach (DataGridViewRow row in grid.Rows)
+                {
+                    row.Height = rowHeight;
+                }
+                grid.AutoResizeColumnHeadersHeight();
+            }
 
             // 3. コードプレビュー
             previewList.ApplyFonts(normalized.CodePreviewFont, normalized.UiFont);
@@ -822,15 +843,25 @@ public partial class MainForm : Form
             ResumeLayout(true);
         }
 
-        _uiFont = newUiFont;
-        _uiBoldFont = newUiBoldFont;
-        _gridFont = newGridFont;
-        _gridBoldFont = newGridBoldFont;
+        if (uiChanged) _uiFont = newUiFont;
+        if (uiBoldChanged) _uiBoldFont = newUiBoldFont;
+        if (gridChanged) _gridFont = newGridFont;
+        if (gridBoldChanged) _gridBoldFont = newGridBoldFont;
 
-        oldUiFont?.Dispose();
-        oldUiBoldFont?.Dispose();
-        oldGridFont?.Dispose();
-        oldGridBoldFont?.Dispose();
+        FontFactory.DisposeIfUnused(oldUiFont, this);
+        FontFactory.DisposeIfUnused(oldUiBoldFont, lblPreviewFile);
+        if (oldGridFont is not null &&
+            !ReferenceEquals(grid.Font, oldGridFont) &&
+            !ReferenceEquals(grid.DefaultCellStyle.Font, oldGridFont) &&
+            !ReferenceEquals(grid.ColumnHeadersDefaultCellStyle.Font, oldGridFont))
+        {
+            oldGridFont.Dispose();
+        }
+        if (oldGridBoldFont is not null &&
+            !ReferenceEquals(colEffectiveLines.DefaultCellStyle.Font, oldGridBoldFont))
+        {
+            oldGridBoldFont.Dispose();
+        }
     }
 
     private void DisposeManagedFonts()

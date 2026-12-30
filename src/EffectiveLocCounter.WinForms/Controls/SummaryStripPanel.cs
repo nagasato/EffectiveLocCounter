@@ -101,11 +101,18 @@ public sealed class SummaryStripPanel : UserControl
             FontTargetKind.Ui,
             forceBold: true,
             sizeOverride: FontSettingsHelper.ComputeSummaryEffectiveFontSize(uiSetting.Size));
+        if (!FontFactory.ShouldReplaceFont(_effectiveFont, newFont))
+        {
+            newFont.Dispose();
+            Height = Math.Max(36, _effectiveFont.Height + 18);
+            return;
+        }
+
         var oldFont = _effectiveFont;
         _effectiveFont = newFont;
         _lblEffective.Font = newFont;
         Height = Math.Max(36, newFont.Height + 18);
-        oldFont.Dispose();
+        FontFactory.DisposeIfUnused(oldFont, _lblEffective);
     }
 
     protected override void Dispose(bool disposing)

@@ -381,13 +381,19 @@ public sealed class RuleOptionsPanel : UserControl
     public void ApplyUiFont(FontSetting uiSetting)
     {
         var newFont = FontFactory.CreateFont(uiSetting, FontTargetKind.Ui, forceBold: true);
+        if (!FontFactory.ShouldReplaceFont(_sectionLabelFont, newFont))
+        {
+            newFont.Dispose();
+            return;
+        }
+
         var oldFont = _sectionLabelFont;
         _sectionLabelFont = newFont;
         foreach (var label in _sectionLabels)
         {
             label.Font = newFont;
         }
-        oldFont.Dispose();
+        FontFactory.DisposeIfUnused(oldFont, _sectionLabels);
     }
 
     public AnalysisOptions BuildAnalysisOptions() => new()
@@ -813,11 +819,18 @@ public sealed class RuleOptionsPanel : UserControl
         private void UpdateSampleFont()
         {
             var newFont = FontFactory.CreateFont(_currentSetting, _kind);
+            if (!FontFactory.ShouldReplaceFont(_sampleFont, newFont))
+            {
+                newFont.Dispose();
+                _lblSample.Height = Math.Max(26, _sampleFont!.Height + 12);
+                return;
+            }
+
             var oldFont = _sampleFont;
             _sampleFont = newFont;
             _lblSample.Font = newFont;
             _lblSample.Height = Math.Max(26, newFont.Height + 12);
-            oldFont?.Dispose();
+            FontFactory.DisposeIfUnused(oldFont, _lblSample);
         }
 
         public void Dispose()

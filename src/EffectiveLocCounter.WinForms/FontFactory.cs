@@ -75,6 +75,42 @@ internal static class FontFactory
         return new Font(family, size, availableStyle, GraphicsUnit.Point);
     }
 
+    public static bool ShouldReplaceFont(Font? current, Font candidate)
+        => current is null || !current.Equals(candidate);
+
+    public static void DisposeIfUnused(Font? oldFont, Control control)
+    {
+        if (oldFont is null)
+        {
+            return;
+        }
+
+        if (!control.IsDisposed && ReferenceEquals(control.Font, oldFont))
+        {
+            return;
+        }
+
+        oldFont.Dispose();
+    }
+
+    public static void DisposeIfUnused(Font? oldFont, IEnumerable<Control> controls)
+    {
+        if (oldFont is null)
+        {
+            return;
+        }
+
+        foreach (var control in controls)
+        {
+            if (!control.IsDisposed && ReferenceEquals(control.Font, oldFont))
+            {
+                return;
+            }
+        }
+
+        oldFont.Dispose();
+    }
+
     private static string GetFinalFallbackFamilyName(FontTargetKind kind) =>
         kind == FontTargetKind.CodePreview
             ? FontFamily.GenericMonospace.Name
