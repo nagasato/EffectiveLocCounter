@@ -12,11 +12,11 @@ internal readonly record struct NormalizedSourceLine(
 /// </summary>
 internal static class SourceLineNormalizer
 {
-    public static NormalizedSourceLine[] Normalize(SourceText sourceText, string content)
+    public static int CountNormalizedLines(SourceText sourceText, string content)
     {
         if (string.IsNullOrEmpty(content))
         {
-            return [];
+            return 0;
         }
 
         var lines = sourceText.Lines;
@@ -32,6 +32,18 @@ internal static class SourceLineNormalizer
             }
         }
 
+        return effectiveCount;
+    }
+
+    public static NormalizedSourceLine[] Normalize(SourceText sourceText, string content)
+    {
+        var effectiveCount = CountNormalizedLines(sourceText, content);
+        if (effectiveCount == 0)
+        {
+            return [];
+        }
+
+        var lines = sourceText.Lines;
         var result = new NormalizedSourceLine[effectiveCount];
         for (var i = 0; i < effectiveCount; i++)
         {

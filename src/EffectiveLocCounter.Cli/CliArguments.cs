@@ -219,7 +219,7 @@ public sealed record CliArguments
           -c, --config <settings.json>    WinFormsと共通のJSON設定ファイルを読み込み
           -p, --preset <all|basic|logic>  プリセット指定（--config より後勝ちで上書き）
           --full-path                     フォルダパスをフルパスで出力（既定: 相対パス）
-          --include-breakdown             除外内訳カラムを追加出力
+          --include-breakdown             詳細内訳カラムを追加出力
           --include-total                 末尾に TOTAL 合計行を追加
           --include-excluded-files        自動生成ファイル等も実質行数0として一覧に含める
           --bom / --no-bom                ファイル保存時の UTF-8 BOM 有無を明示指定（既定: ファイル保存はBOM有）
