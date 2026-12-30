@@ -9,6 +9,7 @@ namespace EffectiveLocCounter.WinForms.Controls;
 public sealed class RuleOptionsPanel : UserControl
 {
     private bool _suppressEvents;
+    private readonly Font _sectionLabelFont = new("Yu Gothic UI", 9f, FontStyle.Bold);
 
     // 除外ルール CheckBox
     private readonly CheckBox _chkAutoGen = MakeCheck("自動生成ファイル除外 (*.Designer.cs 等)");
@@ -313,12 +314,27 @@ public sealed class RuleOptionsPanel : UserControl
         Margin = new Padding(2, 2, 2, 2)
     };
 
-    private static Label MakeSectionLabel(string text) => new()
+    private Label MakeSectionLabel(string text) => new()
     {
         Text = text,
         AutoSize = true,
-        Font = new Font("Yu Gothic UI", 9f, FontStyle.Bold),
+        Font = _sectionLabelFont,
         ForeColor = Color.FromArgb(45, 65, 90),
         Margin = new Padding(0, 8, 0, 2)
     };
+
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            base.Dispose(disposing);
+        }
+        finally
+        {
+            if (disposing)
+            {
+                _sectionLabelFont.Dispose();
+            }
+        }
+    }
 }

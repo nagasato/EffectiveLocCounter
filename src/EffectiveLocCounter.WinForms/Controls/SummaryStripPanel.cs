@@ -8,9 +8,10 @@ namespace EffectiveLocCounter.WinForms.Controls;
 /// </summary>
 public sealed class SummaryStripPanel : UserControl
 {
+    private readonly Font _effectiveFont = new("Yu Gothic UI", 9.5f, FontStyle.Bold);
     private readonly Label _lblFiles = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
     private readonly Label _lblTotal = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4) };
-    private readonly Label _lblEffective = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), Font = new Font("Yu Gothic UI", 9.5f, FontStyle.Bold), ForeColor = Color.FromArgb(21, 101, 192) };
+    private readonly Label _lblEffective = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), ForeColor = Color.FromArgb(21, 101, 192) };
     private readonly Label _lblReduction = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), ForeColor = Color.FromArgb(46, 125, 50) };
     private readonly LinkLabel _lnkFailed = new() { AutoSize = true, Margin = new Padding(4, 6, 12, 4), Visible = false, LinkColor = Color.Firebrick };
     private readonly Label _lblDirty = new()
@@ -41,6 +42,7 @@ public sealed class SummaryStripPanel : UserControl
             Padding = new Padding(6, 2, 6, 2)
         };
 
+        _lblEffective.Font = _effectiveFont;
         _lnkFailed.LinkClicked += (_, _) => FailedLinkClicked?.Invoke(this, EventArgs.Empty);
 
         flow.Controls.Add(_lblFiles);
@@ -89,5 +91,20 @@ public sealed class SummaryStripPanel : UserControl
     public void SetDirtyWarning(bool isDirty)
     {
         _lblDirty.Visible = isDirty;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            base.Dispose(disposing);
+        }
+        finally
+        {
+            if (disposing)
+            {
+                _effectiveFont.Dispose();
+            }
+        }
     }
 }
