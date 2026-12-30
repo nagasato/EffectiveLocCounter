@@ -4,6 +4,10 @@ C# ソースコード（`*.cs`）から、フレームワークのおまじな�
 
 Roslyn (`Microsoft.CodeAnalysis.CSharp`) の構文木解析のみを使用するため、対象ソリューションのビルド不要で高速に動作します。
 
+![EffectiveLocCounter WinForms 画面](docs/images/winforms-screenshot.png)
+
+*WinForms GUI: 除外ルール・プリセットの切替、ファイル別の計測一覧、および行レベルの色分けプレビューをリアルタイムに確認できます。*
+
 ---
 
 ## 主な特徴
