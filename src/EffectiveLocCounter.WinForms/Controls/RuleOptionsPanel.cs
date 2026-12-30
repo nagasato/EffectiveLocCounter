@@ -41,7 +41,7 @@ public sealed class RuleOptionsPanel : UserControl
     private readonly RadioButton _rbTsv = new() { Text = "TSV (タブ区切り)", AutoSize = true, Checked = true };
     private readonly RadioButton _rbCsv = new() { Text = "CSV (カンマ区切り)", AutoSize = true };
     private readonly CheckBox _chkFullPath = MakeCheck("フォルダパスをフルパスで出力");
-    private readonly CheckBox _chkBreakdown = MakeCheck("除外内訳カラムを追加出力");
+    private readonly CheckBox _chkBreakdown = MakeCheck("詳細内訳カラムを追加出力");
     private readonly CheckBox _chkTotalRow = MakeCheck("末尾に TOTAL 合計行を追加");
     private readonly CheckBox _chkUtf8Bom = MakeCheck("ファイル保存時に UTF-8 (BOM付) を使用");
 
