@@ -4,5 +4,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <VersionPrefix>1.0.0</VersionPrefix>
+    <VersionSuffix>rc.1</VersionSuffix>
+    <Product>EffectiveLocCounter</Product>
+    <Description>C# ソースコードの実質的なロジック行数を計測するツール</Description>
+    <Copyright>Copyright (c) 2026 nagasato</Copyright>
   </PropertyGroup>
 </Project>

@@ -49,6 +49,12 @@ public sealed class CliRunner
             return CliExitCodes.Success;
         }
 
+        if (cliArgs.ShowVersion)
+        {
+            await stdout.WriteLineAsync(CliArguments.VersionText).ConfigureAwait(false);
+            return CliExitCodes.Success;
+        }
+
         AppSettings settings;
         if (!string.IsNullOrWhiteSpace(cliArgs.ConfigPath))
         {
@@ -164,6 +170,12 @@ public sealed class CliRunner
             return CliExitCodes.Success;
         }
 
+        if (cliArgs.ShowVersion)
+        {
+            await stdout.WriteLineAsync(CliArguments.VersionText).ConfigureAwait(false);
+            return CliExitCodes.Success;
+        }
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddEffectiveLocCounterCore();
@@ -205,6 +217,12 @@ public static class Program
         if (cliArgs.ShowHelp)
         {
             await stdout.WriteLineAsync(CliArguments.HelpText).ConfigureAwait(false);
+            return CliExitCodes.Success;
+        }
+
+        if (cliArgs.ShowVersion)
+        {
+            await stdout.WriteLineAsync(CliArguments.VersionText).ConfigureAwait(false);
             return CliExitCodes.Success;
         }
 

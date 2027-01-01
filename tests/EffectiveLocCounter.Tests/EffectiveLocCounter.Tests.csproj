@@ -33,6 +33,7 @@
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\ScanLifecycleCoordinator.cs" Link="WinForms\ScanLifecycleCoordinator.cs" />
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\UnhandledExceptionCoordinator.cs" Link="WinForms\UnhandledExceptionCoordinator.cs" />
     <Compile Include="..\..\src\EffectiveLocCounter.WinForms\WinFormsLoggingConfigurator.cs" Link="WinForms\WinFormsLoggingConfigurator.cs" />
+    <Compile Include="..\..\src\EffectiveLocCounter.WinForms\WindowTitleHelper.cs" Link="WinForms\WindowTitleHelper.cs" />
   </ItemGroup>
 
 </Project>

@@ -92,6 +92,9 @@ dotnet run --project src/EffectiveLocCounter.Cli -- ./src --preset basic
 dotnet run --project src/EffectiveLocCounter.Cli -- ./src --verbose
 dotnet run --project src/EffectiveLocCounter.Cli -- ./src --quiet
 dotnet run --project src/EffectiveLocCounter.Cli -- ./src --log-level Information
+
+# バージョン表示
+dotnet run --project src/EffectiveLocCounter.Cli -- --version
 ```
 
 #### CLI 終了コード
