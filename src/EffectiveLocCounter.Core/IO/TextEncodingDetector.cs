@@ -1,4 +1,7 @@
 using System.Text;
+using EffectiveLocCounter.Core.Logging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EffectiveLocCounter.Core.IO;
 
@@ -11,10 +14,11 @@ public sealed record TextReadResult(
 /// <summary>
 /// UTF-32 / UTF-8(BOM) / UTF-16 LE・BE(BOM) / 厳密UTF-8 / Shift_JIS(CP932) の自動判別読込。
 /// </summary>
-public static class TextEncodingDetector
+public sealed class TextEncodingDetector
 {
     private static readonly UTF8Encoding StrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly Encoding ShiftJisEncoding;
+    private readonly ILogger<TextEncodingDetector> _logger;
 
     static TextEncodingDetector()
     {
@@ -22,22 +26,27 @@ public static class TextEncodingDetector
         ShiftJisEncoding = Encoding.GetEncoding(932);
     }
 
-    public static TextReadResult ReadAllTextAutoDetect(string filePath)
+    public TextEncodingDetector(ILogger<TextEncodingDetector>? logger = null)
     {
-        var bytes = File.ReadAllBytes(filePath);
-        return DecodeBytes(bytes);
+        _logger = logger ?? NullLogger<TextEncodingDetector>.Instance;
     }
 
-    public static async Task<TextReadResult> ReadAllTextAutoDetectAsync(string filePath, CancellationToken cancellationToken = default)
+    public TextReadResult ReadAllTextAutoDetect(string filePath)
+    {
+        var bytes = File.ReadAllBytes(filePath);
+        return DecodeBytesCore(bytes, isTruncatedPrefix: false, filePath);
+    }
+
+    public async Task<TextReadResult> ReadAllTextAutoDetectAsync(string filePath, CancellationToken cancellationToken = default)
     {
         var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
-        return DecodeBytes(bytes);
+        return DecodeBytesCore(bytes, isTruncatedPrefix: false, filePath);
     }
 
     /// <summary>
     /// 先頭最大 maxBytes バイトのみ読み込み、自動生成ヘッダの先行判定用にデコードする。
     /// </summary>
-    public static TextReadResult ReadPrefixAutoDetect(string filePath, int maxBytes = 4096)
+    public TextReadResult ReadPrefixAutoDetect(string filePath, int maxBytes = 4096)
     {
         using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         var toRead = (int)Math.Min(maxBytes, fs.Length);
@@ -56,10 +65,13 @@ public static class TextEncodingDetector
         }
 
         var slice = totalRead == toRead ? buffer : buffer[..totalRead];
-        return DecodeBytes(slice, isTruncatedPrefix: fs.Length > totalRead);
+        return DecodeBytesCore(slice, isTruncatedPrefix: fs.Length > totalRead, filePath, logFallback: false);
     }
 
-    public static TextReadResult DecodeBytes(byte[] bytes, bool isTruncatedPrefix = false)
+    public TextReadResult DecodeBytes(byte[] bytes, bool isTruncatedPrefix = false)
+        => DecodeBytesCore(bytes, isTruncatedPrefix, filePath: null, logFallback: true);
+
+    private TextReadResult DecodeBytesCore(byte[] bytes, bool isTruncatedPrefix, string? filePath, bool logFallback = true)
     {
         if (bytes.Length == 0)
         {
@@ -121,7 +133,11 @@ public static class TextEncodingDetector
         }
         catch (DecoderFallbackException)
         {
-            // 6. Shift_JIS (CP932) フォールバック
+            // 6. Shift_JIS (CP932) フォールバック（プレフィックス読込時は重複警告を抑止する）
+            if (logFallback)
+            {
+                _logger.EncodingFallbackToShiftJis(filePath ?? "<bytes>", "Shift_JIS");
+            }
             var text = ShiftJisEncoding.GetString(bytes);
             return new TextReadResult(false, text, "Shift_JIS", isTruncatedPrefix);
         }

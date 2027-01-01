@@ -87,7 +87,29 @@ dotnet run --project src/EffectiveLocCounter.Cli -- ./src --config eloc-settings
 
 # プリセット指定（all / basic / logic）
 dotnet run --project src/EffectiveLocCounter.Cli -- ./src --preset basic
+
+# ログ詳細表示（stderr へ Debug ログ出力）/ 静音化（Error のみ）
+dotnet run --project src/EffectiveLocCounter.Cli -- ./src --verbose
+dotnet run --project src/EffectiveLocCounter.Cli -- ./src --quiet
+dotnet run --project src/EffectiveLocCounter.Cli -- ./src --log-level Information
 ```
+
+#### CLI 終了コード
+- `0`: 正常完了
+- `1`: 一般エラー（設定ファイル読込失敗・対象フォルダ不在・致命的 I/O エラー）
+- `2`: 引数エラー
+- `130`: キャンセル（Ctrl+C）
+
+### ログ出力とカスタマイズ（`appsettings.json`）
+- 既定のログ出力先（日次ローテーション・14 世代保持）:
+  - WinForms: `%LOCALAPPDATA%\EffectiveLocCounter\logs\app-.log`
+  - CLI: `%LOCALAPPDATA%\EffectiveLocCounter\logs\cli-.log`
+- 実行ファイルと同じディレクトリ（`AppContext.BaseDirectory`）に `Serilog` セクションを含む `appsettings.json` を配置すると、JSON 設定を優先して読み込みます（未配置時はコード既定値で動作します）。
+  - CLI 用設定例: [`docs/appsettings.cli.example.json`](docs/appsettings.cli.example.json)（Console + File）
+  - WinForms 用設定例: [`docs/appsettings.winforms.example.json`](docs/appsettings.winforms.example.json)（File + Debug）
+- CLI では `appsettings.json` を配置している場合でも:
+  - Console Sink には `standardErrorFromLevel: Verbose` を強制適用し、`stdout`（TSV/CSV 出力）へのログ混入を防止します。
+  - `-v` / `--verbose`・`-q` / `--quiet`・`--log-level` が明示指定された場合は、すべての Sink（Console 側の `restrictedToMinimumLevel` / `levelSwitch` を含む）および `MinimumLevel.Override` に指定レベルを優先適用します。
 
 ---
 

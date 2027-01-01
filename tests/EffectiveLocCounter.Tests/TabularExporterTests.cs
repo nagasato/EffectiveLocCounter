@@ -31,12 +31,13 @@ public sealed class TabularExporterTests
             SampleFile("Dir,With\"Comma", "/root/Dir,With\"Comma", "File\tName.cs", 10, 6)
         };
 
-        var csv = TabularExporter.ExportToString(files, new ExportSettings { Format = ExportFormat.Csv });
+        var exporter = new TabularExporter();
+        var csv = exporter.ExportToString(files, new ExportSettings { Format = ExportFormat.Csv });
         var csvLines = csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal("フォルダパス,ファイル名,全体行数,実質ロジック行数", csvLines[0]);
         Assert.Equal("\"Dir,With\"\"Comma\",File\tName.cs,10,6", csvLines[1]);
 
-        var tsv = TabularExporter.ExportToString(files, new ExportSettings { Format = ExportFormat.Tsv });
+        var tsv = exporter.ExportToString(files, new ExportSettings { Format = ExportFormat.Tsv });
         var tsvLines = tsv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal("フォルダパス\tファイル名\t全体行数\t実質ロジック行数", tsvLines[0]);
         Assert.Equal("\"Dir,With\"\"Comma\"\t\"File\tName.cs\"\t10\t6", tsvLines[1]);
@@ -51,18 +52,19 @@ public sealed class TabularExporterTests
 
         try
         {
-            TabularExporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = true }, bomPath);
+            var exporter = new TabularExporter();
+            exporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = true }, bomPath);
             var bomBytes = File.ReadAllBytes(bomPath);
             Assert.True(bomBytes.Length >= 3);
             Assert.Equal(0xEF, bomBytes[0]);
             Assert.Equal(0xBB, bomBytes[1]);
             Assert.Equal(0xBF, bomBytes[2]);
 
-            TabularExporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = false }, noBomPath);
+            exporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = false }, noBomPath);
             var noBomBytes = File.ReadAllBytes(noBomPath);
             Assert.False(noBomBytes.Length >= 3 && noBomBytes[0] == 0xEF && noBomBytes[1] == 0xBB && noBomBytes[2] == 0xBF);
 
-            var str = TabularExporter.ExportToString(files, new ExportSettings { UseUtf8BomForFile = true });
+            var str = exporter.ExportToString(files, new ExportSettings { UseUtf8BomForFile = true });
             Assert.False(str.StartsWith('\uFEFF'));
         }
         finally
@@ -86,7 +88,7 @@ public sealed class TabularExporterTests
         {
             CultureInfo.CurrentCulture = new CultureInfo("de-DE");
 
-            var csv = TabularExporter.ExportToString(files, new ExportSettings
+            var csv = new TabularExporter().ExportToString(files, new ExportSettings
             {
                 Format = ExportFormat.Csv,
                 UseFullPath = true,
@@ -192,7 +194,7 @@ public sealed class TabularExporterTests
             "文字コード"
         ];
 
-        var tsv = TabularExporter.ExportToString(files, new ExportSettings
+        var tsv = new TabularExporter().ExportToString(files, new ExportSettings
         {
             Format = ExportFormat.Tsv,
             IncludeBreakdownColumns = true,

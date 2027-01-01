@@ -1,5 +1,6 @@
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Presets;
+using Serilog.Events;
 
 namespace EffectiveLocCounter.Cli;
 
@@ -15,6 +16,9 @@ public sealed record CliArguments
     public bool IncludeTotal { get; init; }
     public bool IncludeExcludedFiles { get; init; }
     public bool? UseBom { get; init; }
+    public bool Verbose { get; init; }
+    public bool Quiet { get; init; }
+    public LogEventLevel? LogLevel { get; init; }
     public bool ShowHelp { get; init; }
 
     public static bool TryParse(string[] args, out CliArguments parsed, out string? errorMessage)
@@ -29,6 +33,9 @@ public sealed record CliArguments
         var includeTotal = false;
         var includeExcluded = false;
         bool? useBom = null;
+        var verbose = false;
+        var quiet = false;
+        LogEventLevel? logLevel = null;
         var showHelp = false;
 
         for (var i = 0; i < args.Length; i++)
@@ -124,6 +131,33 @@ public sealed record CliArguments
                     useBom = false;
                     break;
 
+                case "-v":
+                case "--verbose":
+                    verbose = true;
+                    break;
+
+                case "-q":
+                case "--quiet":
+                    quiet = true;
+                    break;
+
+                case "--log-level":
+                    if (i + 1 >= args.Length)
+                    {
+                        errorMessage = $"{arg} には Trace / Verbose / Debug / Information / Warning / Error / Critical / Fatal のいずれかを指定してください。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    var levelStr = args[++i];
+                    if (!CliLogLevelResolver.TryParseLogLevel(levelStr, out var parsedLevel))
+                    {
+                        errorMessage = $"不正なログレベルです: {levelStr}（Trace / Verbose / Debug / Information / Warning / Error / Critical / Fatal を指定してください）。";
+                        parsed = new CliArguments();
+                        return false;
+                    }
+                    logLevel = parsedLevel;
+                    break;
+
                 default:
                     if (arg.StartsWith('-'))
                     {
@@ -142,6 +176,13 @@ public sealed record CliArguments
                     targetDir = NormalizePathArgument(arg);
                     break;
             }
+        }
+
+        if (!showHelp && verbose && quiet && logLevel is null)
+        {
+            errorMessage = "--verbose (-v) と --quiet (-q) は同時に指定できません。";
+            parsed = new CliArguments();
+            return false;
         }
 
         if (!showHelp && string.IsNullOrWhiteSpace(targetDir))
@@ -164,6 +205,9 @@ public sealed record CliArguments
             IncludeTotal = includeTotal,
             IncludeExcludedFiles = includeExcluded,
             UseBom = useBom,
+            Verbose = verbose,
+            Quiet = quiet,
+            LogLevel = logLevel,
             ShowHelp = showHelp
         };
         return true;
@@ -223,11 +267,15 @@ public sealed record CliArguments
           --include-total                 末尾に TOTAL 合計行を追加
           --include-excluded-files        自動生成ファイル等も実質行数0として一覧に含める
           --bom / --no-bom                ファイル保存時の UTF-8 BOM 有無を明示指定（既定: ファイル保存はBOM有）
+          -v, --verbose                   詳細ログ（Debug）を標準エラー出力 stderr へ表示（appsettings.json 使用時は全 Sink・Override に適用）
+          -q, --quiet                     コンソール出力をエラーのみに抑制（既定時はファイルログ継続、appsettings.json 使用時は全 Sink・Override に適用）
+          --log-level <level>             ログレベルを明示指定（Trace/Verbose/Debug/Information/Warning/Error/Critical/Fatal。appsettings.json 使用時は全 Sink・Override に適用）
           -h, --help                      このヘルプを表示
 
         Exit Codes:
-          0  正常完了
-          1  引数・設定ファイルエラー
-          2  対象フォルダ不在・致命的I/Oエラー
+          0    正常完了
+          1    一般エラー（設定ファイル読込失敗・対象フォルダ不在・致命的I/Oエラー）
+          2    引数エラー
+          130  キャンセル（Ctrl+C）
         """;
 }

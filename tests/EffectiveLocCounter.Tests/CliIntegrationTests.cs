@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using EffectiveLocCounter.Cli;
 using EffectiveLocCounter.Core.IO;
@@ -99,7 +100,7 @@ public sealed class CliIntegrationTests
             // 2. --config + --preset basic + -f csv + -o file (BOMあり)
             var cfg = new AppSettings();
             cfg.Rules.ExcludeAttributes = true;
-            SettingsStore.Save(cfg, configPath);
+            new SettingsStore().Save(cfg, configPath);
 
             using var stdout2 = new StringWriter();
             using var stderr2 = new StringWriter();
@@ -130,14 +131,165 @@ public sealed class CliIntegrationTests
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
 
-        // 引数不足 -> 1
-        Assert.Equal(1, await CliRunner.RunAsync([], stdout, stderr));
+        // 引数不足 -> 2 (InvalidArguments)
+        Assert.Equal(CliExitCodes.InvalidArguments, await CliRunner.RunAsync([], stdout, stderr));
 
-        // 存在しないフォルダ -> 2
-        Assert.Equal(2, await CliRunner.RunAsync([Path.Combine(Path.GetTempPath(), $"missing_{Guid.NewGuid():N}")], stdout, stderr));
+        // 未知オプション -> 2
+        Assert.Equal(CliExitCodes.InvalidArguments, await CliRunner.RunAsync([".", "--unknown-option"], stdout, stderr));
+
+        // 不正ログレベル -> 2
+        Assert.Equal(CliExitCodes.InvalidArguments, await CliRunner.RunAsync([".", "--log-level", "invalid"], stdout, stderr));
+
+        // -v と -q の同時指定 -> 2
+        Assert.Equal(CliExitCodes.InvalidArguments, await CliRunner.RunAsync([".", "-v", "-q"], stdout, stderr));
+
+        // 存在しないフォルダ -> 1 (GeneralError)
+        Assert.Equal(CliExitCodes.GeneralError, await CliRunner.RunAsync([Path.Combine(Path.GetTempPath(), $"missing_{Guid.NewGuid():N}")], stdout, stderr));
+
+        // 存在しない設定ファイル -> 1
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"eloc_cli_err_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            Assert.Equal(CliExitCodes.GeneralError, await CliRunner.RunAsync(
+                [tempRoot, "--config", Path.Combine(tempRoot, "missing.json")], stdout, stderr));
+
+            // 事前キャンセル済み -> 130 (Canceled)
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Assert.Equal(CliExitCodes.Canceled, await CliRunner.RunAsync([tempRoot], stdout, stderr, cts.Token));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
 
         // --help -> 0
-        Assert.Equal(0, await CliRunner.RunAsync(["--help"], stdout, stderr));
+        Assert.Equal(CliExitCodes.Success, await CliRunner.RunAsync(["--help"], stdout, stderr));
         Assert.Contains("Usage:", stdout.ToString());
+    }
+
+    [Theory]
+    [InlineData("trace", Serilog.Events.LogEventLevel.Verbose)]
+    [InlineData("Verbose", Serilog.Events.LogEventLevel.Verbose)]
+    [InlineData("debug", Serilog.Events.LogEventLevel.Debug)]
+    [InlineData("info", Serilog.Events.LogEventLevel.Information)]
+    [InlineData("Information", Serilog.Events.LogEventLevel.Information)]
+    [InlineData("warn", Serilog.Events.LogEventLevel.Warning)]
+    [InlineData("WARNING", Serilog.Events.LogEventLevel.Warning)]
+    [InlineData("error", Serilog.Events.LogEventLevel.Error)]
+    [InlineData("critical", Serilog.Events.LogEventLevel.Fatal)]
+    [InlineData("Fatal", Serilog.Events.LogEventLevel.Fatal)]
+    public void CliLogLevelResolver_ParsesTraceVerboseAndCriticalFatalAliases(string input, Serilog.Events.LogEventLevel expected)
+    {
+        Assert.True(CliLogLevelResolver.TryParseLogLevel(input, out var parsed));
+        Assert.Equal(expected, parsed);
+    }
+
+    [Fact]
+    public void CliLogLevelResolver_ResolvesDefaultVerboseQuietAndExplicitLevels()
+    {
+        var defaultLevels = CliLogLevelResolver.ResolveLevels(new CliArguments { TargetDirectory = "." });
+        Assert.Equal(Serilog.Events.LogEventLevel.Information, defaultLevels.RootLevel);
+        Assert.Equal(Serilog.Events.LogEventLevel.Warning, defaultLevels.ConsoleLevel);
+        Assert.False(defaultLevels.HasExplicitOverride);
+
+        var verboseLevels = CliLogLevelResolver.ResolveLevels(new CliArguments { TargetDirectory = ".", Verbose = true });
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, verboseLevels.RootLevel);
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, verboseLevels.ConsoleLevel);
+        Assert.True(verboseLevels.HasExplicitOverride);
+
+        var quietLevels = CliLogLevelResolver.ResolveLevels(new CliArguments { TargetDirectory = ".", Quiet = true });
+        Assert.Equal(Serilog.Events.LogEventLevel.Information, quietLevels.RootLevel);
+        Assert.Equal(Serilog.Events.LogEventLevel.Error, quietLevels.ConsoleLevel);
+        Assert.True(quietLevels.HasExplicitOverride);
+
+        var explicitTrace = CliLogLevelResolver.ResolveLevels(new CliArguments { TargetDirectory = ".", LogLevel = Serilog.Events.LogEventLevel.Verbose });
+        Assert.Equal(Serilog.Events.LogEventLevel.Verbose, explicitTrace.RootLevel);
+        Assert.Equal(Serilog.Events.LogEventLevel.Verbose, explicitTrace.ConsoleLevel);
+        Assert.True(explicitTrace.HasExplicitOverride);
+    }
+
+    [Fact]
+    public async Task CliRunner_QuietSuppressesNonErrorSummaryOnStderr_AndVerboseStdoutStaysClean()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"eloc_cli_log_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        var outPath = Path.Combine(tempRoot, "result.tsv");
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(tempRoot, "A.cs"), "public class A { public int Run() => 1; }");
+
+            using var stdoutQuiet = new StringWriter();
+            using var stderrQuiet = new StringWriter();
+            var exitQuiet = await CliRunner.RunAsync([tempRoot, "-o", outPath, "-q"], stdoutQuiet, stderrQuiet);
+            Assert.Equal(CliExitCodes.Success, exitQuiet);
+            Assert.Equal(string.Empty, stderrQuiet.ToString());
+
+            using var stdoutNormal = new StringWriter();
+            using var stderrNormal = new StringWriter();
+            var exitNormal = await CliRunner.RunAsync([tempRoot, "-v"], stdoutNormal, stderrNormal);
+            Assert.Equal(CliExitCodes.Success, exitNormal);
+            var lines = stdoutNormal.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, lines.Length); // header + A.cs のみ（ログ混入なし）
+            Assert.StartsWith("フォルダパス\t", lines[0]);
+            Assert.StartsWith(".\tA.cs\t", lines[1]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CliProcess_VerboseWritesDebugLogsOnlyToStderr_AndTsvOnlyToStdout()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"eloc_cli_proc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(tempRoot, "A.cs"), "public class A { public int Run() => 1; }");
+            var cliDll = Path.Combine(AppContext.BaseDirectory, "EffectiveLocCounter.Cli.dll");
+            Assert.True(File.Exists(cliDll), $"CLI アセンブリが見つかりません: {cliDll}");
+
+            var psi = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add(cliDll);
+            psi.ArgumentList.Add(tempRoot);
+            psi.ArgumentList.Add("--verbose");
+
+            using var process = Process.Start(psi);
+            Assert.NotNull(process);
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+
+            Assert.Equal(CliExitCodes.Success, process.ExitCode);
+            var lines = stdout.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, lines.Length);
+            Assert.StartsWith("フォルダパス\t", lines[0]);
+            Assert.StartsWith(".\tA.cs\t", lines[1]);
+            Assert.DoesNotContain(" DBG] ", stdout);
+            Assert.DoesNotContain(" INF] ", stdout);
+
+            Assert.Contains(" INF] ", stderr);
+            Assert.Contains(" DBG] ", stderr);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }
