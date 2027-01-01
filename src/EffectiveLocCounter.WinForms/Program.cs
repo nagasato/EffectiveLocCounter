@@ -10,18 +10,34 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        ApplicationConfiguration.Initialize();
+
         var logDirectoryPath = GetDefaultLogDirectory();
         var logFilePath = Path.Combine(logDirectoryPath, "app-.log");
+        string logLocationGuide;
 
-        Log.Logger = WinFormsLoggingConfigurator
-            .BuildLoggerConfiguration(
-                AppContext.BaseDirectory,
-                logFilePath,
-                out _,
-                configureAdditionalDefaultSinks: static cfg => cfg.WriteTo.Debug())
-            .CreateLogger();
+        try
+        {
+            Log.Logger = WinFormsLoggingConfigurator
+                .BuildLoggerConfiguration(
+                    AppContext.BaseDirectory,
+                    logFilePath,
+                    out _,
+                    out logLocationGuide,
+                    configureAdditionalDefaultSinks: static cfg => cfg.WriteTo.Debug())
+                .CreateLogger();
+        }
+        catch (Exception ex)
+        {
+            var settingsPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+            MessageBox.Show(
+                $"ログ設定の初期化に失敗しました。\nappsettings.json の内容を確認してください。\n\n設定ファイル:\n{settingsPath}\n\n詳細: {ex.Message}",
+                "起動エラー",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return;
+        }
 
-        ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 
         var startupFolder = ResolveStartupFolder(args);
@@ -39,7 +55,7 @@ internal static class Program
         services.AddTransient<ScanLifecycleCoordinator>();
         services.AddSingleton(sp => new UnhandledExceptionCoordinator(
             sp.GetRequiredService<ILogger<UnhandledExceptionCoordinator>>(),
-            logDirectoryPath,
+            logLocationGuide,
             flushLogs: Log.CloseAndFlush,
             showErrorDialog: static (message, _) =>
                 MessageBox.Show(message, "致命的エラー", MessageBoxButtons.OK, MessageBoxIcon.Error),
@@ -87,7 +103,7 @@ internal static class Program
                 Log.Fatal(ex, "アプリケーション初期化中に致命的エラーが発生しました。");
                 Log.CloseAndFlush();
                 MessageBox.Show(
-                    $"アプリケーションの初期化に失敗しました。\n\n詳細: {ex.Message}\n\nログ保存先:\n{logDirectoryPath}",
+                    $"アプリケーションの初期化に失敗しました。\n\n詳細: {ex.Message}\n\nログ保存先:\n{logLocationGuide}",
                     "起動エラー",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);

@@ -104,8 +104,12 @@ dotnet run --project src/EffectiveLocCounter.Cli -- ./src --log-level Informatio
 - 既定のログ出力先（日次ローテーション・14 世代保持）:
   - WinForms: `%LOCALAPPDATA%\EffectiveLocCounter\logs\app-.log`
   - CLI: `%LOCALAPPDATA%\EffectiveLocCounter\logs\cli-.log`
-- 実行ファイルと同じディレクトリ（`AppContext.BaseDirectory`）に `Serilog` セクションを含む `appsettings.json` を配置すると、JSON 設定を優先して読み込みます（未配置時はコード既定値で動作します）。設定例は [`docs/appsettings.example.json`](docs/appsettings.example.json) を参照してください。
-- CLI では `appsettings.json` を配置している場合でも、`-v` / `--verbose`・`-q` / `--quiet`・`--log-level` が明示指定されていれば CLI 指定が優先されます。
+- 実行ファイルと同じディレクトリ（`AppContext.BaseDirectory`）に `Serilog` セクションを含む `appsettings.json` を配置すると、JSON 設定を優先して読み込みます（未配置時はコード既定値で動作します）。
+  - CLI 用設定例: [`docs/appsettings.cli.example.json`](docs/appsettings.cli.example.json)（Console + File）
+  - WinForms 用設定例: [`docs/appsettings.winforms.example.json`](docs/appsettings.winforms.example.json)（File + Debug）
+- CLI では `appsettings.json` を配置している場合でも:
+  - Console Sink には `standardErrorFromLevel: Verbose` を強制適用し、`stdout`（TSV/CSV 出力）へのログ混入を防止します。
+  - `-v` / `--verbose`・`-q` / `--quiet`・`--log-level` が明示指定された場合は、すべての Sink（Console 側の `restrictedToMinimumLevel` / `levelSwitch` を含む）および `MinimumLevel.Override` に指定レベルを優先適用します。
 
 ---
 

@@ -6,7 +6,7 @@ namespace EffectiveLocCounter.WinForms;
 /// <summary>
 /// 1 回分のスキャンまたはプレビュー処理のキャンセル・破棄ライフサイクルを保持する。
 /// </summary>
-internal sealed class ScanOperation : IDisposable
+public sealed class ScanOperation : IDisposable
 {
     private readonly CancellationTokenSource _cts = new();
     private bool _disposed;
@@ -43,7 +43,7 @@ internal sealed class ScanOperation : IDisposable
 /// WinForms のスキャン再入防止・プレビュー世代管理・フォーム終了時キャンセルを統括する。
 /// 進行中操作の CancellationTokenSource は Cancel() のみ行い、Dispose() は各非同期処理の finally に委ねる。
 /// </summary>
-internal sealed class ScanLifecycleCoordinator
+public sealed class ScanLifecycleCoordinator
 {
     private readonly ILogger<ScanLifecycleCoordinator> _logger;
     private ScanOperation? _activeScan;

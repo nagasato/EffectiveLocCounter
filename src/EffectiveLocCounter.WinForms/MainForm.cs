@@ -42,7 +42,7 @@ public partial class MainForm : Form
     }
 
     [ActivatorUtilitiesConstructor]
-    internal MainForm(
+    public MainForm(
         DirectoryScanner scanner,
         SettingsStore settingsStore,
         TabularExporter tabularExporter,

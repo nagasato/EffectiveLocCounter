@@ -267,9 +267,9 @@ public sealed record CliArguments
           --include-total                 末尾に TOTAL 合計行を追加
           --include-excluded-files        自動生成ファイル等も実質行数0として一覧に含める
           --bom / --no-bom                ファイル保存時の UTF-8 BOM 有無を明示指定（既定: ファイル保存はBOM有）
-          -v, --verbose                   詳細ログ（Debug）を標準エラー出力 stderr へ表示
-          -q, --quiet                     コンソール出力をエラーのみに抑制（ファイルログは継続）
-          --log-level <level>             コンソールログレベルを明示指定（Trace/Verbose/Debug/Information/Warning/Error/Critical/Fatal）
+          -v, --verbose                   詳細ログ（Debug）を標準エラー出力 stderr へ表示（appsettings.json 使用時は全 Sink・Override に適用）
+          -q, --quiet                     コンソール出力をエラーのみに抑制（既定時はファイルログ継続、appsettings.json 使用時は全 Sink・Override に適用）
+          --log-level <level>             ログレベルを明示指定（Trace/Verbose/Debug/Information/Warning/Error/Critical/Fatal。appsettings.json 使用時は全 Sink・Override に適用）
           -h, --help                      このヘルプを表示
 
         Exit Codes:

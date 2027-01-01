@@ -180,32 +180,57 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        return await RunMainCoreAsync(
+            args,
+            AppContext.BaseDirectory,
+            Console.Out,
+            Console.Error,
+            wireCancelKeyPress: true).ConfigureAwait(false);
+    }
 
+    internal static async Task<int> RunMainCoreAsync(
+        string[] args,
+        string baseDirectory,
+        TextWriter stdout,
+        TextWriter stderr,
+        bool wireCancelKeyPress,
+        CancellationToken externalCancellationToken = default)
+    {
         if (!CliArguments.TryParse(args, out var cliArgs, out var parseError))
         {
-            await Console.Error.WriteLineAsync($"エラー: {parseError}").ConfigureAwait(false);
+            await stderr.WriteLineAsync($"エラー: {parseError}").ConfigureAwait(false);
             return CliExitCodes.InvalidArguments;
         }
 
         if (cliArgs.ShowHelp)
         {
-            await Console.Out.WriteLineAsync(CliArguments.HelpText).ConfigureAwait(false);
+            await stdout.WriteLineAsync(CliArguments.HelpText).ConfigureAwait(false);
             return CliExitCodes.Success;
         }
 
         var logFilePath = CliLogLevelResolver.GetDefaultLogFilePath();
+        var loggerInitialized = false;
 
-        Log.Logger = CliLoggingConfigurator
-            .BuildLoggerConfiguration(
-                AppContext.BaseDirectory,
-                logFilePath,
-                cliArgs,
-                out _,
-                out _,
-                out _)
-            .CreateLogger();
+        try
+        {
+            Log.Logger = CliLoggingConfigurator
+                .BuildLoggerConfiguration(
+                    baseDirectory,
+                    logFilePath,
+                    cliArgs,
+                    out _,
+                    out _,
+                    out _)
+                .CreateLogger();
+            loggerInitialized = true;
+        }
+        catch (Exception ex)
+        {
+            await stderr.WriteLineAsync($"エラー: ログ設定の初期化に失敗しました: {ex.Message}").ConfigureAwait(false);
+            return CliExitCodes.GeneralError;
+        }
 
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCancellationToken);
         var cancelPressCount = 0;
         ConsoleCancelEventHandler cancelHandler = (_, e) =>
         {
@@ -222,7 +247,10 @@ public static class Program
             }
         };
 
-        Console.CancelKeyPress += cancelHandler;
+        if (wireCancelKeyPress)
+        {
+            Console.CancelKeyPress += cancelHandler;
+        }
 
         try
         {
@@ -238,23 +266,30 @@ public static class Program
 
             using var provider = services.BuildServiceProvider();
             var runner = provider.GetRequiredService<CliRunner>();
-            return await runner.ExecuteAsync(cliArgs, Console.Out, Console.Error, cts.Token).ConfigureAwait(false);
+            return await runner.ExecuteAsync(cliArgs, stdout, stderr, cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            await Console.Error.WriteLineAsync("解析がキャンセルされました。").ConfigureAwait(false);
+            await stderr.WriteLineAsync("解析がキャンセルされました。").ConfigureAwait(false);
             return CliExitCodes.Canceled;
         }
         catch (Exception ex)
         {
             Log.Fatal(ex, "予期しないエラーにより CLI が異常終了しました。");
-            await Console.Error.WriteLineAsync($"致命的エラー: {ex.Message}").ConfigureAwait(false);
+            await stderr.WriteLineAsync($"致命的エラー: {ex.Message}").ConfigureAwait(false);
             return CliExitCodes.GeneralError;
         }
         finally
         {
-            Console.CancelKeyPress -= cancelHandler;
-            await Log.CloseAndFlushAsync().ConfigureAwait(false);
+            if (wireCancelKeyPress)
+            {
+                Console.CancelKeyPress -= cancelHandler;
+            }
+
+            if (loggerInitialized)
+            {
+                await Log.CloseAndFlushAsync().ConfigureAwait(false);
+            }
         }
     }
 }
