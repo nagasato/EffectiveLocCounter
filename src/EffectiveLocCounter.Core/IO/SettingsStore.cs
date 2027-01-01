@@ -82,6 +82,15 @@ public static class SettingsStore
         settings.Filters.IgnoredDirectoryNames ??= [.. AnalysisOptions.DefaultIgnoredDirectoryNames];
         settings.Filters.IgnoredFilePatterns ??= [.. AnalysisOptions.DefaultIgnoredFilePatterns];
         settings.Filters.DiTypeSuffixes ??= [.. AnalysisOptions.DefaultDiTypeSuffixes];
+        if (settings.Display is not null)
+        {
+            settings.Display.CodePreviewFont ??= FontSetting.CreateDefaultCodePreview();
+            settings.Display.GridFont ??= FontSetting.CreateDefaultGrid();
+            settings.Display.UiFont ??= FontSetting.CreateDefaultUi();
+            settings.Display.CodePreviewFont.FamilyName ??= string.Empty;
+            settings.Display.GridFont.FamilyName ??= string.Empty;
+            settings.Display.UiFont.FamilyName ??= string.Empty;
+        }
         return settings;
     }
 }

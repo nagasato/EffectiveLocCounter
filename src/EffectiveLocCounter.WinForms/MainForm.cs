@@ -20,6 +20,10 @@ public partial class MainForm : Form
     private readonly GridViewState _gridViewState = new();
     private bool _suppressSelectionChanged;
     private readonly string? _startupFolder;
+    private Font? _uiFont;
+    private Font? _uiBoldFont;
+    private Font? _gridFont;
+    private Font? _gridBoldFont;
 
     public MainForm() : this(null)
     {
@@ -34,10 +38,14 @@ public partial class MainForm : Form
         InitializeComponent();
         // AutoGenerateColumns は [Browsable(false)] のため Designer 保存で消えないようここで設定する
         grid.AutoGenerateColumns = false;
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
 
         // 保存済み設定の復元
         var settings = SettingsStore.LoadOrDefault();
         optionsPanel.LoadFromSettings(settings);
+        var initialDisplay = FontSettingsHelper.NormalizeDisplaySettings(settings.Display);
+        optionsPanel.LoadDisplaySettings(initialDisplay);
+        ApplyDisplaySettings(initialDisplay);
         if (!string.IsNullOrWhiteSpace(startupFolder))
         {
             txtFolder.Text = startupFolder;
@@ -137,6 +145,39 @@ public partial class MainForm : Form
     private void optionsPanel_SettingsChanged(object? sender, EventArgs e)
     {
         OnOptionsChanged();
+    }
+
+    private void optionsPanel_DisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        ApplyDisplaySettings(optionsPanel.BuildDisplaySettings());
+    }
+
+    private void previewList_ZoomStepsRequested(object? sender, int deltaSteps)
+    {
+        var display = optionsPanel.BuildDisplaySettings();
+        var nextSize = FontSettingsHelper.ComputeZoomedCodePreviewSize(display.CodePreviewFont.Size, deltaSteps);
+        if (MathF.Abs(nextSize - display.CodePreviewFont.Size) < 0.001f)
+        {
+            return;
+        }
+
+        display.CodePreviewFont.Size = nextSize;
+        optionsPanel.SetCodePreviewFontSize(nextSize);
+        ApplyDisplaySettings(display);
+    }
+
+    private void previewList_ZoomResetRequested(object? sender, EventArgs e)
+    {
+        var display = optionsPanel.BuildDisplaySettings();
+        var reset = FontSettingsHelper.ResetCodePreviewSize(display.CodePreviewFont);
+        if (MathF.Abs(reset.Size - display.CodePreviewFont.Size) < 0.001f)
+        {
+            return;
+        }
+
+        display.CodePreviewFont = reset;
+        optionsPanel.SetCodePreviewFontSize(reset.Size);
+        ApplyDisplaySettings(display);
     }
 
     private void optionsPanel_ExportConfigRequested(object? sender, EventArgs e)
@@ -690,7 +731,11 @@ public partial class MainForm : Form
             try
             {
                 var loaded = SettingsStore.LoadStrict(dialog.FileName);
+                var currentDisplay = optionsPanel.BuildDisplaySettings();
+                var mergedDisplay = FontSettingsHelper.MergeImportedDisplaySettings(currentDisplay, loaded.Display);
                 optionsPanel.LoadFromSettings(loaded);
+                optionsPanel.LoadDisplaySettings(mergedDisplay);
+                ApplyDisplaySettings(mergedDisplay);
                 OnOptionsChanged();
                 lblProgress.Text = $"設定JSONを読み込みました: {dialog.FileName}";
             }
@@ -709,13 +754,16 @@ public partial class MainForm : Form
         }
 
         var lines = _lastSummary.FailedFiles.Select(f => $"[{f.ReasonCode}] {f.FullPath}\r\n  {f.Message}");
-        // 子コントロールを持つ form を先に破棄してから font を破棄するため、font を先に宣言する
-        using var font = new Font("Consolas", 9f);
+        var display = optionsPanel.BuildDisplaySettings();
+        // 子コントロールを持つ form を先に破棄してからフォントを破棄するため、フォントを先に宣言する
+        using var uiFont = FontFactory.CreateFont(display.UiFont, FontTargetKind.Ui);
+        using var codeFont = FontFactory.CreateFont(display.CodePreviewFont, FontTargetKind.CodePreview);
         using var form = new Form
         {
             Text = $"スキップ・エラーファイル一覧（{_lastSummary.FailedFiles.Count:N0}件）",
             Size = new Size(760, 420),
-            StartPosition = FormStartPosition.CenterParent
+            StartPosition = FormStartPosition.CenterParent,
+            Font = uiFont
         };
         var txt = new TextBox
         {
@@ -724,11 +772,131 @@ public partial class MainForm : Form
             ReadOnly = true,
             ScrollBars = ScrollBars.Both,
             WordWrap = false,
-            Font = font,
+            Font = codeFont,
             Text = string.Join("\r\n\r\n", lines)
         };
         form.Controls.Add(txt);
         form.ShowDialog(this);
+    }
+
+    private void ApplyDisplaySettings(DisplaySettings display)
+    {
+        var normalized = FontSettingsHelper.NormalizeDisplaySettings(display);
+        var newUiFont = FontFactory.CreateFont(normalized.UiFont, FontTargetKind.Ui);
+        var newUiBoldFont = FontFactory.CreateFont(normalized.UiFont, FontTargetKind.Ui, forceBold: true);
+        var newGridFont = FontFactory.CreateFont(normalized.GridFont, FontTargetKind.Grid);
+        var newGridBoldFont = FontFactory.CreateFont(normalized.GridFont, FontTargetKind.Grid, forceBold: true);
+
+        var uiChanged = FontFactory.ShouldReplaceFont(_uiFont, newUiFont);
+        var uiBoldChanged = FontFactory.ShouldReplaceFont(_uiBoldFont, newUiBoldFont);
+        var gridChanged = FontFactory.ShouldReplaceFont(_gridFont, newGridFont);
+        var gridBoldChanged = FontFactory.ShouldReplaceFont(_gridBoldFont, newGridBoldFont);
+
+        Font? oldUiFont = null;
+        Font? oldUiBoldFont = null;
+        Font? oldGridFont = null;
+        Font? oldGridBoldFont = null;
+
+        if (uiChanged) oldUiFont = _uiFont; else newUiFont.Dispose();
+        if (uiBoldChanged) oldUiBoldFont = _uiBoldFont; else newUiBoldFont.Dispose();
+        if (gridChanged) oldGridFont = _gridFont; else newGridFont.Dispose();
+        if (gridBoldChanged) oldGridBoldFont = _gridBoldFont; else newGridBoldFont.Dispose();
+
+        var activeGridFont = gridChanged ? newGridFont : _gridFont!;
+        var shouldRebindGrid = (gridChanged || gridBoldChanged) && _lastSummary is not null && grid.RowCount > 0;
+
+        SuspendLayout();
+        try
+        {
+            // 1. UI 全体（先に適用し、Grid / コードプレビューの継承上書きを防ぐ）
+            if (uiChanged) Font = newUiFont;
+            if (uiBoldChanged) lblPreviewFile.Font = newUiBoldFont;
+            summaryStrip.ApplyUiFont(normalized.UiFont);
+            optionsPanel.ApplyUiFont(normalized.UiFont);
+
+            // 2. 一覧 (Grid)
+            if (gridChanged)
+            {
+                grid.Font = newGridFont;
+                grid.DefaultCellStyle.Font = newGridFont;
+                grid.ColumnHeadersDefaultCellStyle.Font = newGridFont;
+                grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            }
+            if (gridBoldChanged)
+            {
+                colEffectiveLines.DefaultCellStyle.Font = newGridBoldFont;
+            }
+            if (gridChanged || gridBoldChanged)
+            {
+                grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+                var rowHeight = FontSettingsHelper.ComputeGridRowHeight(activeGridFont.Height);
+                grid.RowTemplate.Height = rowHeight;
+                UpdateGridColumnWidthsForHeaders(activeGridFont);
+                grid.AutoResizeColumnHeadersHeight();
+            }
+
+            // 3. コードプレビュー
+            previewList.ApplyFonts(normalized.CodePreviewFont, normalized.UiFont);
+        }
+        finally
+        {
+            ResumeLayout(true);
+        }
+
+        if (shouldRebindGrid)
+        {
+            // 全行の個別化（unsharing）を避けつつ新しい RowTemplate.Height を反映する
+            RefreshGridFilter(forceReloadPreview: false);
+        }
+
+        if (uiChanged) _uiFont = newUiFont;
+        if (uiBoldChanged) _uiBoldFont = newUiBoldFont;
+        if (gridChanged) _gridFont = newGridFont;
+        if (gridBoldChanged) _gridBoldFont = newGridBoldFont;
+
+        FontFactory.DisposeIfUnused(oldUiFont, this);
+        FontFactory.DisposeIfUnused(oldUiBoldFont, lblPreviewFile);
+        if (oldGridFont is not null &&
+            !ReferenceEquals(grid.Font, oldGridFont) &&
+            !ReferenceEquals(grid.DefaultCellStyle.Font, oldGridFont) &&
+            !ReferenceEquals(grid.ColumnHeadersDefaultCellStyle.Font, oldGridFont))
+        {
+            oldGridFont.Dispose();
+        }
+        if (oldGridBoldFont is not null &&
+            !ReferenceEquals(colEffectiveLines.DefaultCellStyle.Font, oldGridBoldFont))
+        {
+            oldGridBoldFont.Dispose();
+        }
+    }
+
+    private void UpdateGridColumnWidthsForHeaders(Font headerFont)
+    {
+        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        var maxSize = new Size(int.MaxValue, int.MaxValue);
+
+        int MeasureWidth(DataGridViewColumn column)
+            => TextRenderer.MeasureText(column.HeaderText, headerFont, maxSize, flags).Width;
+
+        colTotalLines.Width = FontSettingsHelper.ComputeGridColumnWidth(88, MeasureWidth(colTotalLines));
+        colEffectiveLines.Width = FontSettingsHelper.ComputeGridColumnWidth(88, MeasureWidth(colEffectiveLines));
+        colEffectiveRatioPercent.Width = FontSettingsHelper.ComputeGridColumnWidth(82, MeasureWidth(colEffectiveRatioPercent));
+        colEncoding.Width = FontSettingsHelper.ComputeGridColumnWidth(96, MeasureWidth(colEncoding));
+        colFileName.Width = Math.Max(
+            colFileName.Width,
+            FontSettingsHelper.ComputeGridColumnWidth(200, MeasureWidth(colFileName)));
+    }
+
+    private void DisposeManagedFonts()
+    {
+        _uiFont?.Dispose();
+        _uiFont = null;
+        _uiBoldFont?.Dispose();
+        _uiBoldFont = null;
+        _gridFont?.Dispose();
+        _gridFont = null;
+        _gridBoldFont?.Dispose();
+        _gridBoldFont = null;
     }
 
     private void SaveCurrentSettingsQuietly()

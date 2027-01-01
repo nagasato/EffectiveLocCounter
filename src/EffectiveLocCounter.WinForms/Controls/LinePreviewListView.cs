@@ -30,13 +30,26 @@ public sealed class LinePreviewListView : ListView
         TextFormatFlags.VerticalCenter |
         TextFormatFlags.HorizontalCenter;
 
+    private const TextFormatFlags MeasureSingleCharFlags =
+        TextFormatFlags.NoPrefix |
+        TextFormatFlags.SingleLine |
+        TextFormatFlags.NoPadding;
+
+    private const int FullMeasureLineThreshold = 64;
+    private const int CandidateLineCount = 8;
+
     private IReadOnlyList<LineAnalysisInfo> _lines = [];
-    private readonly Font _monoFont;
-    private readonly Font _badgeFont;
+    private Font _monoFont;
+    private Font _badgeFont;
+    private readonly int[] _charWidths = new int[LinePreviewTextHelper.CachedCharCount];
+    private int _wideCharWidth = 14;
+    private int _zoomWheelDeltaRemainder;
     private readonly Dictionary<Color, SolidBrush> _brushCache = [];
     private readonly Pen _gridPen = new(Color.FromArgb(235, 235, 235));
 
     public event EventHandler<LineAnalysisInfo?>? SelectedLineChanged;
+    public event EventHandler<int>? ZoomStepsRequested;
+    public event EventHandler? ZoomResetRequested;
 
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -53,13 +66,20 @@ public sealed class LinePreviewListView : ListView
         GridLines = false;
         HeaderStyle = ColumnHeaderStyle.Nonclickable;
 
-        _monoFont = CreateMonospaceFont(9.5f);
-        _badgeFont = new Font("Yu Gothic UI", 8.2f, FontStyle.Regular);
+        var defaultCode = FontSetting.CreateDefaultCodePreview();
+        var defaultUi = FontSetting.CreateDefaultUi();
+        _monoFont = FontFactory.CreateFont(defaultCode, FontTargetKind.CodePreview);
+        _badgeFont = FontFactory.CreateFont(
+            defaultUi,
+            FontTargetKind.Ui,
+            sizeOverride: FontSettingsHelper.ComputeBadgeFontSize(defaultCode.Size));
         Font = _monoFont;
+        RebuildCharWidthCache();
 
         Columns.Add("行", 62, HorizontalAlignment.Right);
         Columns.Add("判定", 104, HorizontalAlignment.Center);
         Columns.Add("コード", 900, HorizontalAlignment.Left);
+        UpdateLineNumberAndBadgeColumnWidths();
 
         RetrieveVirtualItem += OnRetrieveVirtualItem;
         DrawColumnHeader += OnDrawColumnHeader;
@@ -77,6 +97,7 @@ public sealed class LinePreviewListView : ListView
             _lines = lines;
             VirtualListSize = 0;
             VirtualListSize = lines.Count;
+            UpdateLineNumberAndBadgeColumnWidths();
             UpdateCodeColumnWidth(lines);
         }
         finally
@@ -88,35 +109,247 @@ public sealed class LinePreviewListView : ListView
 
     public void ClearLines() => SetLines([]);
 
-    private void UpdateCodeColumnWidth(IReadOnlyList<LineAnalysisInfo> lines)
+    public void ApplyFonts(FontSetting codeSetting, FontSetting uiSetting)
     {
-        if (lines.Count == 0)
+        var badgeUiSetting = new FontSetting
         {
-            Columns[2].Width = Math.Max(400, ClientSize.Width - Columns[0].Width - Columns[1].Width - 24);
+            FamilyName = uiSetting.FamilyName,
+            Size = uiSetting.Size,
+            Bold = false,
+            Italic = false
+        };
+        var newMonoFont = FontFactory.CreateFont(codeSetting, FontTargetKind.CodePreview);
+        var newBadgeFont = FontFactory.CreateFont(
+            badgeUiSetting,
+            FontTargetKind.Ui,
+            sizeOverride: FontSettingsHelper.ComputeBadgeFontSize(codeSetting.Size));
+
+        var monoChanged = FontFactory.ShouldReplaceFont(_monoFont, newMonoFont);
+        var badgeChanged = FontFactory.ShouldReplaceFont(_badgeFont, newBadgeFont);
+
+        if (!monoChanged && !badgeChanged)
+        {
+            newMonoFont.Dispose();
+            newBadgeFont.Dispose();
             return;
         }
 
-        // O(N) で最長表示幅の1行だけを特定し、TextRenderer.MeasureText を1回だけ呼ぶ
-        var longestLine = string.Empty;
-        var maxScore = 0;
-        foreach (var line in lines)
+        Font? oldMonoFont = null;
+        Font? oldBadgeFont = null;
+
+        if (monoChanged)
         {
-            var score = LinePreviewTextHelper.EstimateMonospaceColumns(line.Text);
-            if (score > maxScore)
+            oldMonoFont = _monoFont;
+        }
+        else
+        {
+            newMonoFont.Dispose();
+        }
+
+        if (badgeChanged)
+        {
+            oldBadgeFont = _badgeFont;
+        }
+        else
+        {
+            newBadgeFont.Dispose();
+        }
+
+        BeginUpdate();
+        try
+        {
+            if (monoChanged)
             {
-                maxScore = score;
-                longestLine = line.Text;
+                _monoFont = newMonoFont;
+                Font = newMonoFont;
+                RebuildCharWidthCache();
+            }
+
+            if (badgeChanged)
+            {
+                _badgeFont = newBadgeFont;
+            }
+
+            UpdateLineNumberAndBadgeColumnWidths();
+            UpdateCodeColumnWidth(_lines);
+        }
+        finally
+        {
+            EndUpdate();
+        }
+
+        FontFactory.DisposeIfUnused(oldMonoFont, this);
+        oldBadgeFont?.Dispose();
+        Invalidate();
+    }
+
+    private void UpdateLineNumberAndBadgeColumnWidths()
+    {
+        var maxLineNumber = 99999;
+        for (var i = _lines.Count - 1; i >= 0; i--)
+        {
+            if (_lines[i].LineNumber > maxLineNumber)
+            {
+                maxLineNumber = _lines[i].LineNumber;
             }
         }
 
-        var measured = TextRenderer.MeasureText(
-            LinePreviewTextHelper.ExpandTabs(longestLine),
+        var lineNumberSample = maxLineNumber.ToString();
+        var lineNumberMeasured = TextRenderer.MeasureText(
+            lineNumberSample,
             _monoFont,
             new Size(int.MaxValue, int.MaxValue),
-            CodeDrawFlags);
+            RightAlignedFlags);
+        Columns[0].Width = Math.Max(54, lineNumberMeasured.Width + 16);
 
+        var maxBadgeWidth = 0;
+        foreach (var classification in Enum.GetValues<LineClassification>())
+        {
+            var (_, _, _, _, label) = GetStyle(classification);
+            var badgeMeasured = TextRenderer.MeasureText(
+                label,
+                _badgeFont,
+                new Size(int.MaxValue, int.MaxValue),
+                CenterBadgeFlags);
+            if (badgeMeasured.Width > maxBadgeWidth)
+            {
+                maxBadgeWidth = badgeMeasured.Width;
+            }
+        }
+        Columns[1].Width = Math.Max(88, maxBadgeWidth + 22);
+    }
+
+    private void RebuildCharWidthCache()
+    {
+        var maxSize = new Size(int.MaxValue, int.MaxValue);
+        for (var code = LinePreviewTextHelper.AsciiMin; code <= LinePreviewTextHelper.AsciiMax; code++)
+        {
+            var ch = ((char)code).ToString();
+            var width = TextRenderer.MeasureText(ch, _monoFont, maxSize, MeasureSingleCharFlags).Width;
+            _charWidths[code - LinePreviewTextHelper.AsciiMin] = Math.Max(1, width);
+        }
+
+        var spaceWidth = _charWidths[0];
+        for (var code = LinePreviewTextHelper.AsciiMax + 1; code < LinePreviewTextHelper.Latin1PrintableMin; code++)
+        {
+            _charWidths[code - LinePreviewTextHelper.AsciiMin] = spaceWidth;
+        }
+
+        for (var code = LinePreviewTextHelper.Latin1PrintableMin; code <= LinePreviewTextHelper.Latin1Max; code++)
+        {
+            var ch = ((char)code).ToString();
+            var width = TextRenderer.MeasureText(ch, _monoFont, maxSize, MeasureSingleCharFlags).Width;
+            _charWidths[code - LinePreviewTextHelper.AsciiMin] = Math.Max(1, width);
+        }
+
+        _wideCharWidth = Math.Max(
+            1,
+            TextRenderer.MeasureText("あ", _monoFont, maxSize, MeasureSingleCharFlags).Width);
+    }
+
+    private void UpdateCodeColumnWidth(IReadOnlyList<LineAnalysisInfo> lines)
+    {
         var minWidth = Math.Max(400, ClientSize.Width - Columns[0].Width - Columns[1].Width - 24);
-        Columns[2].Width = Math.Clamp(measured.Width + 32, minWidth, 12000);
+        if (lines.Count == 0)
+        {
+            Columns[2].Width = minWidth;
+            return;
+        }
+
+        var maxSize = new Size(int.MaxValue, int.MaxValue);
+        var maxMeasuredWidth = 0;
+
+        if (lines.Count <= FullMeasureLineThreshold)
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var width = TextRenderer.MeasureText(
+                    LinePreviewTextHelper.ExpandTabs(lines[i].Text),
+                    _monoFont,
+                    maxSize,
+                    CodeDrawFlags).Width;
+                if (width > maxMeasuredWidth)
+                {
+                    maxMeasuredWidth = width;
+                }
+            }
+        }
+        else
+        {
+            // 大容量ファイルでは比例幅キャッシュによる概算幅上位候補と等幅最長行だけを実測する
+            Span<int> topIndices = stackalloc int[CandidateLineCount];
+            Span<int> topScores = stackalloc int[CandidateLineCount];
+            topIndices.Fill(-1);
+            topScores.Fill(-1);
+
+            var longestMonoIndex = -1;
+            var maxMonoScore = -1;
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var text = lines[i].Text;
+                var pxScore = LinePreviewTextHelper.EstimatePixelWidth(text, _charWidths, _wideCharWidth);
+                if (pxScore > topScores[CandidateLineCount - 1])
+                {
+                    var insertAt = CandidateLineCount - 1;
+                    while (insertAt > 0 && pxScore > topScores[insertAt - 1])
+                    {
+                        topScores[insertAt] = topScores[insertAt - 1];
+                        topIndices[insertAt] = topIndices[insertAt - 1];
+                        insertAt--;
+                    }
+                    topScores[insertAt] = pxScore;
+                    topIndices[insertAt] = i;
+                }
+
+                var monoScore = LinePreviewTextHelper.EstimateMonospaceColumns(text);
+                if (monoScore > maxMonoScore)
+                {
+                    maxMonoScore = monoScore;
+                    longestMonoIndex = i;
+                }
+            }
+
+            var monoIncluded = false;
+            for (var i = 0; i < CandidateLineCount; i++)
+            {
+                var idx = topIndices[i];
+                if (idx < 0)
+                {
+                    continue;
+                }
+
+                if (idx == longestMonoIndex)
+                {
+                    monoIncluded = true;
+                }
+
+                var width = TextRenderer.MeasureText(
+                    LinePreviewTextHelper.ExpandTabs(lines[idx].Text),
+                    _monoFont,
+                    maxSize,
+                    CodeDrawFlags).Width;
+                if (width > maxMeasuredWidth)
+                {
+                    maxMeasuredWidth = width;
+                }
+            }
+
+            if (longestMonoIndex >= 0 && !monoIncluded)
+            {
+                var width = TextRenderer.MeasureText(
+                    LinePreviewTextHelper.ExpandTabs(lines[longestMonoIndex].Text),
+                    _monoFont,
+                    maxSize,
+                    CodeDrawFlags).Width;
+                if (width > maxMeasuredWidth)
+                {
+                    maxMeasuredWidth = width;
+                }
+            }
+        }
+
+        Columns[2].Width = Math.Clamp(maxMeasuredWidth + 32, minWidth, 12000);
     }
 
     private void OnRetrieveVirtualItem(object? sender, RetrieveVirtualItemEventArgs e)
@@ -188,9 +421,44 @@ public sealed class LinePreviewListView : ListView
         SelectedLineChanged?.Invoke(this, null);
     }
 
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if ((ModifierKeys & Keys.Control) != 0 && e.Delta != 0)
+        {
+            var (steps, nextRemainder) = FontSettingsHelper.ConsumeZoomWheelDelta(
+                _zoomWheelDeltaRemainder,
+                e.Delta,
+                SystemInformation.MouseWheelScrollDelta);
+            _zoomWheelDeltaRemainder = nextRemainder;
+            if (steps != 0)
+            {
+                ZoomStepsRequested?.Invoke(this, steps);
+            }
+            if (e is HandledMouseEventArgs hme)
+            {
+                hme.Handled = true;
+            }
+            return;
+        }
+
+        _zoomWheelDeltaRemainder = 0;
+        base.OnMouseWheel(e);
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        _zoomWheelDeltaRemainder = 0;
+        base.OnLostFocus(e);
+    }
+
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Control && e.KeyCode == Keys.C && SelectedIndices.Count > 0)
+        if (!e.Control)
+        {
+            return;
+        }
+
+        if (e.KeyCode == Keys.C && SelectedIndices.Count > 0)
         {
             var sb = new StringBuilder();
             foreach (int idx in SelectedIndices)
@@ -206,6 +474,29 @@ public sealed class LinePreviewListView : ListView
                 Clipboard.SetText(sb.ToString());
             }
             e.Handled = true;
+            return;
+        }
+
+        if (e.KeyCode is Keys.Oemplus or Keys.Add)
+        {
+            _zoomWheelDeltaRemainder = 0;
+            ZoomStepsRequested?.Invoke(this, 1);
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+        else if (e.KeyCode is Keys.OemMinus or Keys.Subtract)
+        {
+            _zoomWheelDeltaRemainder = 0;
+            ZoomStepsRequested?.Invoke(this, -1);
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+        else if (e.KeyCode is Keys.D0 or Keys.NumPad0)
+        {
+            _zoomWheelDeltaRemainder = 0;
+            ZoomResetRequested?.Invoke(this, EventArgs.Empty);
+            e.Handled = true;
+            e.SuppressKeyPress = true;
         }
     }
 
@@ -276,32 +567,25 @@ public sealed class LinePreviewListView : ListView
             _ => (Color.White, Color.Black, Color.LightGray, Color.Black, classification.ToString())
         };
 
-    private static Font CreateMonospaceFont(float size)
-    {
-        foreach (var family in new[] { "Cascadia Mono", "Consolas", "BIZ UDGothic", "MS Gothic" })
-        {
-            using var test = new Font(family, size);
-            if (string.Equals(test.Name, family, StringComparison.OrdinalIgnoreCase))
-            {
-                return new Font(family, size);
-            }
-        }
-        return new Font(FontFamily.GenericMonospace, size);
-    }
-
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        try
         {
-            foreach (var brush in _brushCache.Values)
-            {
-                brush.Dispose();
-            }
-            _brushCache.Clear();
-            _gridPen.Dispose();
-            _monoFont.Dispose();
-            _badgeFont.Dispose();
+            base.Dispose(disposing);
         }
-        base.Dispose(disposing);
+        finally
+        {
+            if (disposing)
+            {
+                foreach (var brush in _brushCache.Values)
+                {
+                    brush.Dispose();
+                }
+                _brushCache.Clear();
+                _gridPen.Dispose();
+                _monoFont.Dispose();
+                _badgeFont.Dispose();
+            }
+        }
     }
 }

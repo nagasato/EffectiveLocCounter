@@ -9,7 +9,11 @@ namespace EffectiveLocCounter.WinForms.Controls;
 public sealed class RuleOptionsPanel : UserControl
 {
     private bool _suppressEvents;
-    private readonly Font _sectionLabelFont = new("Yu Gothic UI", 9f, FontStyle.Bold);
+    private Font _sectionLabelFont = new("Yu Gothic UI", 9f, FontStyle.Bold);
+    private readonly List<Label> _sectionLabels = [];
+    private FontSectionControls _codeFontSection = null!;
+    private FontSectionControls _gridFontSection = null!;
+    private FontSectionControls _uiFontSection = null!;
 
     // 除外ルール CheckBox
     private readonly CheckBox _chkAutoGen = MakeCheck("自動生成ファイル除外 (*.Designer.cs 等)");
@@ -46,6 +50,7 @@ public sealed class RuleOptionsPanel : UserControl
     private readonly CheckBox _chkUtf8Bom = MakeCheck("ファイル保存時に UTF-8 (BOM付) を使用");
 
     public event EventHandler? SettingsChanged;
+    public event EventHandler? DisplaySettingsChanged;
     public event EventHandler? ExportConfigRequested;
     public event EventHandler? ImportConfigRequested;
 
@@ -56,14 +61,18 @@ public sealed class RuleOptionsPanel : UserControl
         var tabs = new TabControl { Dock = DockStyle.Fill };
         var rulesTab = new TabPage("除外ルール");
         var filterExportTab = new TabPage("フィルタ・出力");
+        var displayTab = new TabPage("表示");
 
         BuildRulesTab(rulesTab);
         BuildFilterExportTab(filterExportTab);
+        BuildDisplayTab(displayTab);
 
         tabs.TabPages.Add(rulesTab);
         tabs.TabPages.Add(filterExportTab);
+        tabs.TabPages.Add(displayTab);
         Controls.Add(tabs);
 
+        LoadDisplaySettings(FontSettingsHelper.NormalizeDisplaySettings(null));
         WireEvents();
     }
 
@@ -161,6 +170,79 @@ public sealed class RuleOptionsPanel : UserControl
         tab.Controls.Add(scroll);
     }
 
+    private void BuildDisplayTab(TabPage tab)
+    {
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(8) };
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        void AddRow(Control c)
+        {
+            var row = layout.RowCount++;
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(c, 0, row);
+        }
+
+        var installedFamilies = FontFactory.GetInstalledFontFamilyNames();
+
+        _codeFontSection = new FontSectionControls(
+            FontTargetKind.CodePreview,
+            MakeSectionLabel("■ コードプレビュー（等幅）"),
+            "var x = 0; // 日本語 0O1lI",
+            installedFamilies,
+            () => RaiseDisplayChanged(),
+            () => FindForm());
+
+        _gridFontSection = new FontSectionControls(
+            FontTargetKind.Grid,
+            MakeSectionLabel("■ ファイル一覧 (Grid)"),
+            "MainForm.cs  1,234  85.2%",
+            installedFamilies,
+            () => RaiseDisplayChanged(),
+            () => FindForm());
+
+        _uiFontSection = new FontSectionControls(
+            FontTargetKind.Ui,
+            MakeSectionLabel("■ その他のUI全体"),
+            "実質ロジック行数: 1,234",
+            installedFamilies,
+            () => RaiseDisplayChanged(),
+            () => FindForm());
+
+        AddRow(_codeFontSection.Container);
+        AddRow(_gridFontSection.Container);
+        AddRow(_uiFontSection.Container);
+
+        var resetAllRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            WrapContents = true,
+            Margin = new Padding(0, 10, 0, 8)
+        };
+        var btnResetAll = new Button
+        {
+            Text = "すべて既定に戻す",
+            AutoSize = true,
+            Padding = new Padding(6, 2, 6, 2)
+        };
+        btnResetAll.Click += (_, _) =>
+        {
+            LoadDisplaySettings(FontSettingsHelper.NormalizeDisplaySettings(null));
+            RaiseDisplayChanged();
+        };
+        resetAllRow.Controls.Add(btnResetAll);
+        AddRow(resetAllRow);
+
+        scroll.Controls.Add(layout);
+        tab.Controls.Add(scroll);
+    }
+
     private void WireEvents()
     {
         CheckBox[] allChecks =
@@ -242,12 +324,76 @@ public sealed class RuleOptionsPanel : UserControl
             _chkTotalRow.Checked = settings.Export.IncludeTotalRow;
             _chkUtf8Bom.Checked = settings.Export.UseUtf8BomForFile;
 
+            if (settings.Display is not null)
+            {
+                ApplyDisplaySettingsToControls(settings.Display);
+            }
+
             UpdateSubOptionStates();
         }
         finally
         {
             _suppressEvents = false;
         }
+    }
+
+    public void LoadDisplaySettings(DisplaySettings display)
+    {
+        _suppressEvents = true;
+        try
+        {
+            ApplyDisplaySettingsToControls(display);
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+    }
+
+    private void ApplyDisplaySettingsToControls(DisplaySettings display)
+    {
+        var normalized = FontSettingsHelper.NormalizeDisplaySettings(display);
+        _codeFontSection.Load(normalized.CodePreviewFont);
+        _gridFontSection.Load(normalized.GridFont);
+        _uiFontSection.Load(normalized.UiFont);
+    }
+
+    public DisplaySettings BuildDisplaySettings() => FontSettingsHelper.NormalizeDisplaySettings(new DisplaySettings
+    {
+        CodePreviewFont = _codeFontSection.CurrentSetting,
+        GridFont = _gridFontSection.CurrentSetting,
+        UiFont = _uiFontSection.CurrentSetting
+    });
+
+    public void SetCodePreviewFontSize(float size)
+    {
+        _suppressEvents = true;
+        try
+        {
+            _codeFontSection.SetSize(size);
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+    }
+
+    public void ApplyUiFont(FontSetting uiSetting)
+    {
+        var newFont = FontFactory.CreateFont(uiSetting, FontTargetKind.Ui, forceBold: true);
+        if (!FontFactory.ShouldReplaceFont(_sectionLabelFont, newFont))
+        {
+            newFont.Dispose();
+            return;
+        }
+
+        var oldFont = _sectionLabelFont;
+        _sectionLabelFont = newFont;
+        foreach (var label in _sectionLabels)
+        {
+            label.Font = newFont;
+        }
+        FontFactory.DisposeIfUnused(oldFont, _sectionLabels);
     }
 
     public AnalysisOptions BuildAnalysisOptions() => new()
@@ -290,7 +436,8 @@ public sealed class RuleOptionsPanel : UserControl
         var settings = new AppSettings
         {
             LastTargetDirectory = lastTargetDirectory,
-            Export = BuildExportSettings()
+            Export = BuildExportSettings(),
+            Display = BuildDisplaySettings()
         };
         settings.ApplyFromAnalysisOptions(BuildAnalysisOptions());
         return settings;
@@ -304,6 +451,14 @@ public sealed class RuleOptionsPanel : UserControl
         }
     }
 
+    private void RaiseDisplayChanged()
+    {
+        if (!_suppressEvents)
+        {
+            DisplaySettingsChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     private static string[] SplitSemicolonList(string text)
         => text.Split([';', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -314,14 +469,19 @@ public sealed class RuleOptionsPanel : UserControl
         Margin = new Padding(2, 2, 2, 2)
     };
 
-    private Label MakeSectionLabel(string text) => new()
+    private Label MakeSectionLabel(string text)
     {
-        Text = text,
-        AutoSize = true,
-        Font = _sectionLabelFont,
-        ForeColor = Color.FromArgb(45, 65, 90),
-        Margin = new Padding(0, 8, 0, 2)
-    };
+        var label = new Label
+        {
+            Text = text,
+            AutoSize = true,
+            Font = _sectionLabelFont,
+            ForeColor = Color.FromArgb(45, 65, 90),
+            Margin = new Padding(0, 8, 0, 2)
+        };
+        _sectionLabels.Add(label);
+        return label;
+    }
 
     protected override void Dispose(bool disposing)
     {
@@ -333,8 +493,433 @@ public sealed class RuleOptionsPanel : UserControl
         {
             if (disposing)
             {
+                _codeFontSection?.Dispose();
+                _gridFontSection?.Dispose();
+                _uiFontSection?.Dispose();
                 _sectionLabelFont.Dispose();
             }
+        }
+    }
+
+    private sealed class FontSectionControls : IDisposable
+    {
+        private readonly FontTargetKind _kind;
+        private readonly IReadOnlyList<string> _installedFamilies;
+        private readonly Dictionary<string, string> _familyLookup;
+        private readonly Action _onChanged;
+        private readonly Func<IWin32Window?> _ownerProvider;
+        private readonly ComboBox _cmbFamily;
+        private readonly NumericUpDown _numSize;
+        private readonly Label _lblSample;
+        private FontSetting _currentSetting;
+        private Font? _sampleFont;
+        private bool _updating;
+        private bool _clearSelectionPending;
+        private bool _clearSelectionAllowWhenFocused;
+
+        public TableLayoutPanel Container { get; }
+        public FontSetting CurrentSetting => _currentSetting.Clone();
+
+        public FontSectionControls(
+            FontTargetKind kind,
+            Label headerLabel,
+            string sampleText,
+            IReadOnlyList<string> installedFamilies,
+            Action onChanged,
+            Func<IWin32Window?> ownerProvider)
+        {
+            _kind = kind;
+            _installedFamilies = installedFamilies;
+            _familyLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in installedFamilies)
+            {
+                _familyLookup.TryAdd(name, name);
+            }
+            _onChanged = onChanged;
+            _ownerProvider = ownerProvider;
+            _currentSetting = FontSettingsHelper.CreateDefaultFontSetting(kind);
+
+            var (minSize, maxSize, defaultSize) = FontSettingsHelper.GetSizeBounds(kind);
+
+            Container = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = 4,
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            Container.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            Container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _cmbFamily = new ComboBox
+            {
+                Dock = DockStyle.Top,
+                DropDownStyle = ComboBoxStyle.DropDown,
+                AutoCompleteMode = AutoCompleteMode.SuggestAppend,
+                AutoCompleteSource = AutoCompleteSource.ListItems,
+                Margin = new Padding(0, 2, 0, 4)
+            };
+            _cmbFamily.BeginUpdate();
+            foreach (var family in installedFamilies)
+            {
+                _cmbFamily.Items.Add(family);
+            }
+            _cmbFamily.EndUpdate();
+
+            var controlsRow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            var lblSize = new Label
+            {
+                Text = "サイズ:",
+                AutoSize = true,
+                Margin = new Padding(0, 5, 2, 0)
+            };
+            _numSize = new NumericUpDown
+            {
+                DecimalPlaces = 1,
+                Increment = 0.5m,
+                Minimum = (decimal)minSize,
+                Maximum = (decimal)maxSize,
+                Value = (decimal)defaultSize,
+                Width = 68,
+                Margin = new Padding(0, 2, 6, 0)
+            };
+            var btnDialog = new Button
+            {
+                Text = "詳細...",
+                AutoSize = true,
+                Padding = new Padding(4, 1, 4, 1),
+                Margin = new Padding(0, 0, 4, 0)
+            };
+            var btnReset = new Button
+            {
+                Text = "既定",
+                AutoSize = true,
+                Padding = new Padding(4, 1, 4, 1),
+                Margin = new Padding(0, 0, 0, 0)
+            };
+            controlsRow.Controls.AddRange([lblSize, _numSize, btnDialog, btnReset]);
+
+            _lblSample = new Label
+            {
+                Text = sampleText,
+                Dock = DockStyle.Top,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(30, 30, 30),
+                Padding = new Padding(6, 4, 6, 4),
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Margin = new Padding(0, 0, 0, 2)
+            };
+
+            Container.Controls.Add(headerLabel, 0, 0);
+            Container.Controls.Add(_cmbFamily, 0, 1);
+            Container.Controls.Add(controlsRow, 0, 2);
+            Container.Controls.Add(_lblSample, 0, 3);
+
+            _cmbFamily.HandleCreated += (_, _) => ScheduleClearComboSelection(allowWhenFocused: false);
+            _cmbFamily.VisibleChanged += (_, _) =>
+            {
+                if (_cmbFamily.Visible)
+                {
+                    ScheduleClearComboSelection(allowWhenFocused: false);
+                }
+            };
+            _cmbFamily.Resize += (_, _) => ScheduleClearComboSelection(allowWhenFocused: false);
+            _cmbFamily.DropDownClosed += (_, _) => ScheduleClearComboSelection(allowWhenFocused: true);
+
+            _cmbFamily.SelectedIndexChanged += (_, _) =>
+            {
+                if (_updating || _cmbFamily.SelectedItem is not string selected)
+                {
+                    return;
+                }
+
+                if (string.Equals(_currentSetting.FamilyName, selected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                _currentSetting.FamilyName = selected;
+                UpdateSampleFont();
+                _onChanged();
+            };
+
+            _cmbFamily.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    CommitTypedFamily();
+                    ScheduleClearComboSelection(allowWhenFocused: true);
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                }
+            };
+
+            _cmbFamily.Leave += (_, _) =>
+            {
+                CommitTypedFamily();
+                ScheduleClearComboSelection(allowWhenFocused: false);
+            };
+
+            _numSize.ValueChanged += (_, _) =>
+            {
+                if (_updating)
+                {
+                    return;
+                }
+
+                var nextSize = FontSettingsHelper.NormalizeSize((float)_numSize.Value, _kind);
+                var normalizedDecimal = (decimal)nextSize;
+                if (_numSize.Value != normalizedDecimal)
+                {
+                    _updating = true;
+                    try
+                    {
+                        _numSize.Value = normalizedDecimal;
+                    }
+                    finally
+                    {
+                        _updating = false;
+                    }
+                }
+
+                if (MathF.Abs(_currentSetting.Size - nextSize) < 0.001f)
+                {
+                    return;
+                }
+
+                _currentSetting.Size = nextSize;
+                UpdateSampleFont();
+                _onChanged();
+            };
+
+            btnDialog.Click += (_, _) => ShowFontDialog();
+
+            btnReset.Click += (_, _) =>
+            {
+                Load(FontSettingsHelper.CreateDefaultFontSetting(_kind));
+                _onChanged();
+            };
+        }
+
+        public void Load(FontSetting setting)
+        {
+            _updating = true;
+            try
+            {
+                _currentSetting = FontSettingsHelper.NormalizeFontSetting(setting, _kind);
+                var displayFamily = FontFactory.ResolveDisplayFamilyName(_currentSetting, _kind);
+                var idx = FindComboIndex(displayFamily);
+                if (idx >= 0)
+                {
+                    _cmbFamily.SelectedIndex = idx;
+                }
+                else
+                {
+                    _cmbFamily.SelectedIndex = -1;
+                    _cmbFamily.Text = displayFamily;
+                }
+
+                _numSize.Value = (decimal)_currentSetting.Size;
+                UpdateSampleFont();
+            }
+            finally
+            {
+                _updating = false;
+            }
+            ScheduleClearComboSelection(allowWhenFocused: false);
+        }
+
+        public void SetSize(float size)
+        {
+            _updating = true;
+            try
+            {
+                var normalized = FontSettingsHelper.NormalizeSize(size, _kind);
+                _currentSetting.Size = normalized;
+                _numSize.Value = (decimal)normalized;
+                UpdateSampleFont();
+            }
+            finally
+            {
+                _updating = false;
+            }
+        }
+
+        private void CommitTypedFamily()
+        {
+            if (_updating)
+            {
+                return;
+            }
+
+            var typed = _cmbFamily.Text.Trim();
+            var resolvedCurrent = FontFactory.ResolveDisplayFamilyName(_currentSetting, _kind);
+
+            if (!string.IsNullOrEmpty(typed) && _familyLookup.TryGetValue(typed, out var canonical))
+            {
+                if (!string.Equals(canonical, resolvedCurrent, StringComparison.OrdinalIgnoreCase))
+                {
+                    _currentSetting.FamilyName = canonical;
+                    SetComboSelectionSilently(canonical);
+                    UpdateSampleFont();
+                    _onChanged();
+                    return;
+                }
+
+                SetComboSelectionSilently(canonical);
+                return;
+            }
+
+            SetComboSelectionSilently(resolvedCurrent);
+        }
+
+        private void SetComboSelectionSilently(string familyName)
+        {
+            var prev = _updating;
+            _updating = true;
+            try
+            {
+                var idx = FindComboIndex(familyName);
+                if (idx >= 0)
+                {
+                    _cmbFamily.SelectedIndex = idx;
+                }
+                else
+                {
+                    _cmbFamily.SelectedIndex = -1;
+                    _cmbFamily.Text = familyName;
+                }
+            }
+            finally
+            {
+                _updating = prev;
+            }
+            ScheduleClearComboSelection(allowWhenFocused: false);
+        }
+
+        private void ScheduleClearComboSelection(bool allowWhenFocused)
+        {
+            if (_cmbFamily.IsDisposed || !_cmbFamily.IsHandleCreated)
+            {
+                return;
+            }
+
+            _clearSelectionAllowWhenFocused |= allowWhenFocused;
+            if (_clearSelectionPending)
+            {
+                return;
+            }
+
+            _clearSelectionPending = true;
+            _cmbFamily.BeginInvoke(ClearComboSelection);
+        }
+
+        private void ClearComboSelection()
+        {
+            var allowWhenFocused = _clearSelectionAllowWhenFocused;
+            _clearSelectionPending = false;
+            _clearSelectionAllowWhenFocused = false;
+
+            if (_cmbFamily.IsDisposed || !_cmbFamily.IsHandleCreated)
+            {
+                return;
+            }
+
+            if (!allowWhenFocused && _cmbFamily.Focused)
+            {
+                return;
+            }
+
+            _cmbFamily.Select(0, 0);
+        }
+
+        private int FindComboIndex(string familyName)
+        {
+            for (var i = 0; i < _installedFamilies.Count; i++)
+            {
+                if (string.Equals(_installedFamilies[i], familyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private void ShowFontDialog()
+        {
+            var (minSize, maxSize, _) = FontSettingsHelper.GetSizeBounds(_kind);
+            using var currentFont = FontFactory.CreateFont(_currentSetting, _kind);
+            using var dialog = new FontDialog
+            {
+                Font = currentFont,
+                ShowEffects = false,
+                FontMustExist = true,
+                MinSize = (int)MathF.Ceiling(minSize),
+                MaxSize = (int)MathF.Floor(maxSize)
+            };
+
+            if (dialog.ShowDialog(_ownerProvider()) != DialogResult.OK)
+            {
+                return;
+            }
+
+            dialog.MinSize = 0;
+            dialog.MaxSize = 0;
+            var dialogFont = dialog.Font;
+            try
+            {
+                var selected = new FontSetting
+                {
+                    FamilyName = dialogFont.FontFamily.Name,
+                    Size = FontSettingsHelper.NormalizeFontDialogSize(dialogFont.SizeInPoints, _kind),
+                    Bold = dialogFont.Bold,
+                    Italic = dialogFont.Italic
+                };
+                Load(selected);
+                _onChanged();
+            }
+            finally
+            {
+                if (!ReferenceEquals(dialogFont, currentFont))
+                {
+                    dialogFont.Dispose();
+                }
+            }
+        }
+
+        private void UpdateSampleFont()
+        {
+            var newFont = FontFactory.CreateFont(_currentSetting, _kind);
+            if (!FontFactory.ShouldReplaceFont(_sampleFont, newFont))
+            {
+                newFont.Dispose();
+                _lblSample.Height = Math.Max(26, _sampleFont!.Height + 12);
+                return;
+            }
+
+            var oldFont = _sampleFont;
+            _sampleFont = newFont;
+            _lblSample.Font = newFont;
+            _lblSample.Height = Math.Max(26, newFont.Height + 12);
+            FontFactory.DisposeIfUnused(oldFont, _lblSample);
+        }
+
+        public void Dispose()
+        {
+            _sampleFont?.Dispose();
+            _sampleFont = null;
         }
     }
 }

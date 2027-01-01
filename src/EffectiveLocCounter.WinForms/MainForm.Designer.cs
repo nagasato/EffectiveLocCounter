@@ -19,7 +19,17 @@ partial class MainForm
         {
             components.Dispose();
         }
-        base.Dispose(disposing);
+        try
+        {
+            base.Dispose(disposing);
+        }
+        finally
+        {
+            if (disposing)
+            {
+                DisposeManagedFonts();
+            }
+        }
     }
 
     #region Windows Form Designer generated code
@@ -82,6 +92,8 @@ partial class MainForm
         // 
         // topPanel
         // 
+        topPanel.AutoSize = true;
+        topPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         topPanel.ColumnCount = 5;
         topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -100,8 +112,8 @@ partial class MainForm
         topPanel.Name = "topPanel";
         topPanel.Padding = new Padding(8, 6, 8, 4);
         topPanel.RowCount = 2;
-        topPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        topPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+        topPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        topPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         topPanel.Size = new Size(1280, 68);
         topPanel.TabIndex = 0;
         // 
@@ -130,7 +142,9 @@ partial class MainForm
         // btnBrowse
         // 
         btnBrowse.Anchor = AnchorStyles.Left;
+        btnBrowse.AutoSize = true;
         btnBrowse.Location = new Point(1002, 9);
+        btnBrowse.MinimumSize = new Size(76, 26);
         btnBrowse.Name = "btnBrowse";
         btnBrowse.Size = new Size(76, 26);
         btnBrowse.TabIndex = 2;
@@ -141,11 +155,13 @@ partial class MainForm
         // btnScan
         // 
         btnScan.Anchor = AnchorStyles.Left;
+        btnScan.AutoSize = true;
         btnScan.BackColor = Color.FromArgb(25, 118, 210);
         btnScan.FlatAppearance.BorderSize = 0;
         btnScan.FlatStyle = FlatStyle.Flat;
         btnScan.ForeColor = Color.White;
         btnScan.Location = new Point(1084, 9);
+        btnScan.MinimumSize = new Size(92, 26);
         btnScan.Name = "btnScan";
         btnScan.Size = new Size(92, 26);
         btnScan.TabIndex = 3;
@@ -156,8 +172,10 @@ partial class MainForm
         // btnCancel
         // 
         btnCancel.Anchor = AnchorStyles.Left;
+        btnCancel.AutoSize = true;
         btnCancel.Enabled = false;
         btnCancel.Location = new Point(1182, 9);
+        btnCancel.MinimumSize = new Size(84, 26);
         btnCancel.Name = "btnCancel";
         btnCancel.Size = new Size(84, 26);
         btnCancel.TabIndex = 4;
@@ -224,6 +242,7 @@ partial class MainForm
         optionsPanel.Name = "optionsPanel";
         optionsPanel.Size = new Size(320, 716);
         optionsPanel.TabIndex = 0;
+        optionsPanel.DisplaySettingsChanged += optionsPanel_DisplaySettingsChanged;
         optionsPanel.ExportConfigRequested += optionsPanel_ExportConfigRequested;
         optionsPanel.ImportConfigRequested += optionsPanel_ImportConfigRequested;
         optionsPanel.SettingsChanged += optionsPanel_SettingsChanged;
@@ -331,6 +350,8 @@ partial class MainForm
         // 
         // gridToolbar
         // 
+        gridToolbar.AutoSize = true;
+        gridToolbar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         gridToolbar.Controls.Add(lblSearch);
         gridToolbar.Controls.Add(txtSearch);
         gridToolbar.Controls.Add(btnCopy);
@@ -341,7 +362,7 @@ partial class MainForm
         gridToolbar.Padding = new Padding(6, 5, 6, 4);
         gridToolbar.Size = new Size(956, 36);
         gridToolbar.TabIndex = 1;
-        gridToolbar.WrapContents = false;
+        gridToolbar.WrapContents = true;
         // 
         // lblSearch
         // 
@@ -402,9 +423,13 @@ partial class MainForm
         previewList.View = View.Details;
         previewList.VirtualMode = true;
         previewList.SelectedLineChanged += previewList_SelectedLineChanged;
+        previewList.ZoomResetRequested += previewList_ZoomResetRequested;
+        previewList.ZoomStepsRequested += previewList_ZoomStepsRequested;
         // 
         // previewHeader
         // 
+        previewHeader.AutoSize = true;
+        previewHeader.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         previewHeader.BackColor = Color.FromArgb(248, 249, 252);
         previewHeader.ColumnCount = 2;
         previewHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -417,8 +442,8 @@ partial class MainForm
         previewHeader.Name = "previewHeader";
         previewHeader.Padding = new Padding(6, 4, 6, 2);
         previewHeader.RowCount = 2;
-        previewHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, 26F));
-        previewHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, 22F));
+        previewHeader.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        previewHeader.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         previewHeader.Size = new Size(956, 54);
         previewHeader.TabIndex = 1;
         // 
