@@ -1,3 +1,4 @@
+using EffectiveLocCounter.Core;
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Presets;
 using Serilog.Events;
@@ -19,6 +20,7 @@ public sealed record CliArguments
     public bool Verbose { get; init; }
     public bool Quiet { get; init; }
     public LogEventLevel? LogLevel { get; init; }
+    public bool ShowVersion { get; init; }
     public bool ShowHelp { get; init; }
 
     public static bool TryParse(string[] args, out CliArguments parsed, out string? errorMessage)
@@ -36,6 +38,7 @@ public sealed record CliArguments
         var verbose = false;
         var quiet = false;
         LogEventLevel? logLevel = null;
+        var showVersion = false;
         var showHelp = false;
 
         for (var i = 0; i < args.Length; i++)
@@ -43,6 +46,11 @@ public sealed record CliArguments
             var arg = args[i];
             switch (arg)
             {
+                case "-V":
+                case "--version":
+                    showVersion = true;
+                    break;
+
                 case "-h":
                 case "--help":
                     showHelp = true;
@@ -178,14 +186,15 @@ public sealed record CliArguments
             }
         }
 
-        if (!showHelp && verbose && quiet && logLevel is null)
+        var isInfoOnly = showHelp || showVersion;
+        if (!isInfoOnly && verbose && quiet && logLevel is null)
         {
             errorMessage = "--verbose (-v) と --quiet (-q) は同時に指定できません。";
             parsed = new CliArguments();
             return false;
         }
 
-        if (!showHelp && string.IsNullOrWhiteSpace(targetDir))
+        if (!isInfoOnly && string.IsNullOrWhiteSpace(targetDir))
         {
             errorMessage = "対象フォルダを指定してください。詳細は --help を参照してください。";
             parsed = new CliArguments();
@@ -208,6 +217,7 @@ public sealed record CliArguments
             Verbose = verbose,
             Quiet = quiet,
             LogLevel = logLevel,
+            ShowVersion = showVersion,
             ShowHelp = showHelp
         };
         return true;
@@ -251,6 +261,9 @@ public sealed record CliArguments
         return trimmed;
     }
 
+    public static string VersionText =>
+        $"EffectiveLocCounter.Cli {AppVersionInfo.GetDetailedVersion(typeof(CliArguments).Assembly)}";
+
     public static string HelpText => """
         EffectiveLocCounter.Cli - 実質的C#コード行数計測CLI (.NET 10)
 
@@ -270,6 +283,7 @@ public sealed record CliArguments
           -v, --verbose                   詳細ログ（Debug）を標準エラー出力 stderr へ表示（appsettings.json 使用時は全 Sink・Override に適用）
           -q, --quiet                     コンソール出力をエラーのみに抑制（既定時はファイルログ継続、appsettings.json 使用時は全 Sink・Override に適用）
           --log-level <level>             ログレベルを明示指定（Trace/Verbose/Debug/Information/Warning/Error/Critical/Fatal。appsettings.json 使用時は全 Sink・Override に適用）
+          -V, --version                   バージョン情報を表示
           -h, --help                      このヘルプを表示
 
         Exit Codes:

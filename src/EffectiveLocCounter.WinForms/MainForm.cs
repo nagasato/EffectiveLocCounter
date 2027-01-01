@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using EffectiveLocCounter.Core;
 using EffectiveLocCounter.Core.Analyzers;
 using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.IO;
@@ -58,6 +59,8 @@ public partial class MainForm : Form
         _startupFolder = startupOptions.StartupFolder;
 
         InitializeComponent();
+        Text = WindowTitleHelper.FormatMainWindowTitle(
+            AppVersionInfo.GetDisplayVersion(typeof(MainForm).Assembly));
         // AutoGenerateColumns は [Browsable(false)] のため Designer 保存で消えないようここで設定する
         grid.AutoGenerateColumns = false;
         grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;

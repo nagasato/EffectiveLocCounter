@@ -292,4 +292,50 @@ public sealed class CliIntegrationTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("-V")]
+    public void CliArguments_ParsesVersionFlagWithoutConflictingWithVerbose(string versionFlag)
+    {
+        Assert.True(CliArguments.TryParse([versionFlag], out var parsed, out var error));
+        Assert.Null(error);
+        Assert.True(parsed.ShowVersion);
+        Assert.False(parsed.Verbose);
+
+        Assert.True(CliArguments.TryParse([".", "-v"], out var verboseParsed, out var verboseError));
+        Assert.Null(verboseError);
+        Assert.True(verboseParsed.Verbose);
+        Assert.False(verboseParsed.ShowVersion);
+    }
+
+    [Fact]
+    public async Task CliRunner_And_RunMainCoreAsync_OutputVersionAndExitZero()
+    {
+        Assert.Contains("-V, --version", CliArguments.HelpText);
+
+        foreach (var flag in new[] { "--version", "-V" })
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var exitCode = await CliRunner.RunAsync([flag], stdout, stderr);
+
+            Assert.Equal(CliExitCodes.Success, exitCode);
+            Assert.Contains("EffectiveLocCounter.Cli 1.0.0-rc.1", stdout.ToString());
+            Assert.Equal(string.Empty, stderr.ToString());
+        }
+
+        using var mainStdout = new StringWriter();
+        using var mainStderr = new StringWriter();
+        var mainExitCode = await Program.RunMainCoreAsync(
+            ["--version"],
+            AppContext.BaseDirectory,
+            mainStdout,
+            mainStderr,
+            wireCancelKeyPress: false);
+
+        Assert.Equal(CliExitCodes.Success, mainExitCode);
+        Assert.Contains("EffectiveLocCounter.Cli 1.0.0-rc.1", mainStdout.ToString());
+        Assert.Equal(string.Empty, mainStderr.ToString());
+    }
 }
