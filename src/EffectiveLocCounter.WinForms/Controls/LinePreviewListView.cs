@@ -41,7 +41,7 @@ public sealed class LinePreviewListView : ListView
     private IReadOnlyList<LineAnalysisInfo> _lines = [];
     private Font _monoFont;
     private Font _badgeFont;
-    private readonly int[] _asciiCharWidths = new int[LinePreviewTextHelper.AsciiCount];
+    private readonly int[] _charWidths = new int[LinePreviewTextHelper.CachedCharCount];
     private int _wideCharWidth = 14;
     private int _zoomWheelDeltaRemainder;
     private readonly Dictionary<Color, SolidBrush> _brushCache = [];
@@ -222,11 +222,24 @@ public sealed class LinePreviewListView : ListView
     private void RebuildCharWidthCache()
     {
         var maxSize = new Size(int.MaxValue, int.MaxValue);
-        for (var i = 0; i < LinePreviewTextHelper.AsciiCount; i++)
+        for (var code = LinePreviewTextHelper.AsciiMin; code <= LinePreviewTextHelper.AsciiMax; code++)
         {
-            var ch = ((char)(LinePreviewTextHelper.AsciiMin + i)).ToString();
+            var ch = ((char)code).ToString();
             var width = TextRenderer.MeasureText(ch, _monoFont, maxSize, MeasureSingleCharFlags).Width;
-            _asciiCharWidths[i] = Math.Max(1, width);
+            _charWidths[code - LinePreviewTextHelper.AsciiMin] = Math.Max(1, width);
+        }
+
+        var spaceWidth = _charWidths[0];
+        for (var code = LinePreviewTextHelper.AsciiMax + 1; code < LinePreviewTextHelper.Latin1PrintableMin; code++)
+        {
+            _charWidths[code - LinePreviewTextHelper.AsciiMin] = spaceWidth;
+        }
+
+        for (var code = LinePreviewTextHelper.Latin1PrintableMin; code <= LinePreviewTextHelper.Latin1Max; code++)
+        {
+            var ch = ((char)code).ToString();
+            var width = TextRenderer.MeasureText(ch, _monoFont, maxSize, MeasureSingleCharFlags).Width;
+            _charWidths[code - LinePreviewTextHelper.AsciiMin] = Math.Max(1, width);
         }
 
         _wideCharWidth = Math.Max(
@@ -275,7 +288,7 @@ public sealed class LinePreviewListView : ListView
             for (var i = 0; i < lines.Count; i++)
             {
                 var text = lines[i].Text;
-                var pxScore = LinePreviewTextHelper.EstimatePixelWidth(text, _asciiCharWidths, _wideCharWidth);
+                var pxScore = LinePreviewTextHelper.EstimatePixelWidth(text, _charWidths, _wideCharWidth);
                 if (pxScore > topScores[CandidateLineCount - 1])
                 {
                     var insertAt = CandidateLineCount - 1;

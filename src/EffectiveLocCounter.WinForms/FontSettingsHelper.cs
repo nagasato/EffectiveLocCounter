@@ -178,6 +178,14 @@ internal static class FontSettingsHelper
             return NormalizeSize(dialogSizeInPoints, kind);
         }
 
+        // 144 DPI 等で 0.5pt 刻みの値（例: 9.5pt）が誤差なく返る場合はそのまま保持する。
+        // 96/120/192 DPI での整数ポイント量子化誤差では小数部が 0.5 にならないため、最近傍整数へ復元する。
+        var fractional = dialogSizeInPoints - MathF.Floor(dialogSizeInPoints);
+        if (MathF.Abs(fractional - 0.5f) < 0.01f)
+        {
+            return NormalizeSize(dialogSizeInPoints, kind);
+        }
+
         var roundedPoint = MathF.Round(dialogSizeInPoints, MidpointRounding.AwayFromZero);
         return NormalizeSize(roundedPoint, kind);
     }

@@ -875,15 +875,28 @@ public sealed class RuleOptionsPanel : UserControl
                 return;
             }
 
-            var selected = new FontSetting
+            dialog.MinSize = 0;
+            dialog.MaxSize = 0;
+            var dialogFont = dialog.Font;
+            try
             {
-                FamilyName = dialog.Font.FontFamily.Name,
-                Size = FontSettingsHelper.NormalizeFontDialogSize(dialog.Font.SizeInPoints, _kind),
-                Bold = dialog.Font.Bold,
-                Italic = dialog.Font.Italic
-            };
-            Load(selected);
-            _onChanged();
+                var selected = new FontSetting
+                {
+                    FamilyName = dialogFont.FontFamily.Name,
+                    Size = FontSettingsHelper.NormalizeFontDialogSize(dialogFont.SizeInPoints, _kind),
+                    Bold = dialogFont.Bold,
+                    Italic = dialogFont.Italic
+                };
+                Load(selected);
+                _onChanged();
+            }
+            finally
+            {
+                if (!ReferenceEquals(dialogFont, currentFont))
+                {
+                    dialogFont.Dispose();
+                }
+            }
         }
 
         private void UpdateSampleFont()

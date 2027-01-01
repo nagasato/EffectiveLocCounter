@@ -68,4 +68,30 @@ public sealed class LinePreviewTextHelperTests
         // '\t' = 4 * 4 = 16, "あ" = 16, 'W' = 14, 'i' = 3 => 49
         Assert.Equal(49, LinePreviewTextHelper.EstimatePixelWidth("\tあWi", widths, 16));
     }
+
+    [Fact]
+    public void EstimatePixelWidth_UsesLatin1TableAndAvoidsUnderestimatingWithAsciiOnlyTable()
+    {
+        var fullWidths = new int[LinePreviewTextHelper.CachedCharCount];
+        Array.Fill(fullWidths, 8);
+        fullWidths[' ' - LinePreviewTextHelper.AsciiMin] = 4;
+        fullWidths['i' - LinePreviewTextHelper.AsciiMin] = 3;
+        fullWidths['é' - LinePreviewTextHelper.AsciiMin] = 9;
+        fullWidths['Æ' - LinePreviewTextHelper.AsciiMin] = 15;
+
+        var narrowLong = new string('i', 40); // 120px
+        var latin1Short = new string('é', 18); // 162px
+
+        Assert.True(
+            LinePreviewTextHelper.EstimatePixelWidth(latin1Short, fullWidths, 16) >
+            LinePreviewTextHelper.EstimatePixelWidth(narrowLong, fullWidths, 16));
+        Assert.Equal(24, LinePreviewTextHelper.EstimatePixelWidth("éÆ", fullWidths, 16));
+
+        var asciiOnly = new int[LinePreviewTextHelper.AsciiCount];
+        Array.Fill(asciiOnly, 8);
+        asciiOnly[' ' - LinePreviewTextHelper.AsciiMin] = 4;
+        asciiOnly['W' - LinePreviewTextHelper.AsciiMin] = 14;
+        // ASCII のみテーブルでも U+0080..U+00FF を空白幅(4)ではなく最大 ASCII 幅(14)で見積もる
+        Assert.Equal(28, LinePreviewTextHelper.EstimatePixelWidth("éÆ", asciiOnly, 16));
+    }
 }

@@ -74,6 +74,10 @@ public sealed class FontSettingsTests
     }
 
     [Theory]
+    [InlineData("CodePreview", 9.5f, 9.5f)]
+    [InlineData("CodePreview", 10.5f, 10.5f)]
+    [InlineData("CodePreview", 10.8f, 11.0f)]
+    [InlineData("CodePreview", 10.2f, 10.0f)]
     [InlineData("CodePreview", 11.25f, 11.0f)]
     [InlineData("CodePreview", 14.25f, 14.0f)]
     [InlineData("CodePreview", 17.25f, 17.0f)]
@@ -82,6 +86,7 @@ public sealed class FontSettingsTests
     [InlineData("CodePreview", 3.0f, 6.0f)]
     [InlineData("CodePreview", 50.0f, 36.0f)]
     [InlineData("CodePreview", float.NaN, 9.5f)]
+    [InlineData("Ui", 9.5f, 9.5f)]
     [InlineData("Ui", 11.25f, 11.0f)]
     [InlineData("Grid", 9.75f, 10.0f)]
     public void NormalizeFontDialogSize_RestoresIntegerPointSizeAndClamps(string kindName, float dialogSize, float expected)
