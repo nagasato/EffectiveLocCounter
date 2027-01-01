@@ -226,6 +226,95 @@ public sealed class HybridLoggingConfigTests
     }
 
     [Fact]
+    public void CliLoggingConfigurator_OverridesNonConsoleSinkThresholdAndNestedSubLogger()
+    {
+        var tempDir = CreateTempDir();
+        try
+        {
+            var topLogPath = Path.Combine(tempDir, "top.log").Replace('\\', '/');
+            var nestedLogPath = Path.Combine(tempDir, "nested.log").Replace('\\', '/');
+            var json = $$"""
+                {
+                  "Serilog": {
+                    "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File" ],
+                    "MinimumLevel": "Warning",
+                    "WriteTo": [
+                      {
+                        "Name": "File",
+                        "Args": {
+                          "path": "{{topLogPath}}",
+                          "restrictedToMinimumLevel": "Warning",
+                          "levelSwitch": "$fileSwitch",
+                          "buffered": false
+                        }
+                      },
+                      {
+                        "Name": "Logger",
+                        "Args": {
+                          "configureLogger": {
+                            "MinimumLevel": {
+                              "Default": "Warning",
+                              "Override": {
+                                "EffectiveLocCounter": "Error"
+                              }
+                            },
+                            "WriteTo": [
+                              "Console",
+                              {
+                                "Name": "File",
+                                "Args": {
+                                  "path": "{{nestedLogPath}}",
+                                  "restrictedToMinimumLevel": "Warning",
+                                  "buffered": false
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "appsettings.json"), json);
+
+            var rawConfig = new ConfigurationBuilder()
+                .SetBasePath(tempDir)
+                .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
+                .Build();
+
+            // 入れ子 Console も stderr 固定へ正規化されること
+            var defaultLevels = CliLogLevelResolver.ResolveLevels(new CliArguments { TargetDirectory = "." });
+            var effectiveDefault = CliLoggingConfigurator.BuildEffectiveJsonConfiguration(rawConfig, defaultLevels);
+            Assert.Equal("Console", effectiveDefault["Serilog:WriteTo:1:Args:configureLogger:WriteTo:0:Name"]);
+            Assert.Equal("Verbose", effectiveDefault["Serilog:WriteTo:1:Args:configureLogger:WriteTo:0:Args:standardErrorFromLevel"]);
+
+            // --verbose 指定時はトップ・入れ子双方の File Sink 閾値と Override も Debug へ上書きされること
+            using (var logger = CliLoggingConfigurator
+                .BuildLoggerConfiguration(
+                    tempDir,
+                    Path.Combine(tempDir, "fallback.log"),
+                    new CliArguments { TargetDirectory = ".", Verbose = true },
+                    out _,
+                    out _,
+                    out var usedJson)
+                .CreateLogger())
+            {
+                Assert.True(usedJson);
+                var scoped = logger.ForContext("SourceContext", "EffectiveLocCounter.Core.IO.DirectoryScanner");
+                scoped.Debug("debug-must-reach-both-files");
+            }
+
+            Assert.Contains("debug-must-reach-both-files", File.ReadAllText(topLogPath));
+            Assert.Contains("debug-must-reach-both-files", File.ReadAllText(nestedLogPath));
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    [Fact]
     public async Task CliProgram_ReturnsGeneralErrorWhenAppSettingsIsInvalid()
     {
         var tempDir = CreateTempDir();
@@ -294,6 +383,39 @@ public sealed class HybridLoggingConfigTests
 
             var jsonContent = File.ReadAllText(Path.Combine(jsonLogDir, "wf.log"));
             Assert.Contains("wf-debug-from-json", jsonContent);
+
+            // JSON 配置時（相対パス指定）: Serilog File Sink と同じ作業ディレクトリ基準で解決
+            var relDirName = $"eloc_rel_logs_{Guid.NewGuid():N}";
+            var relativeJson = $$"""
+                {
+                  "Serilog": {
+                    "MinimumLevel": "Information",
+                    "WriteTo": [
+                      {
+                        "Name": "File",
+                        "Args": {
+                          "path": "{{relDirName}}/app-.log",
+                          "buffered": false
+                        }
+                      }
+                    ]
+                  }
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "appsettings.json"), relativeJson);
+            var expectedRelDir = Path.GetFullPath(relDirName);
+            try
+            {
+                using var logger = WinFormsLoggingConfigurator
+                    .BuildLoggerConfiguration(tempDir, defaultLogPath, out var usedJson, out var relativeGuide)
+                    .CreateLogger();
+                Assert.True(usedJson);
+                Assert.Equal(expectedRelDir, Path.GetFullPath(relativeGuide));
+            }
+            finally
+            {
+                CleanupDir(expectedRelDir);
+            }
 
             // JSON 配置時（File Sink なし）: appsettings.json 確認案内を返す
             var noFileJson = """

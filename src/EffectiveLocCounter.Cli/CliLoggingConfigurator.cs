@@ -7,7 +7,7 @@ namespace EffectiveLocCounter.Cli;
 
 /// <summary>
 /// appsettings.json（Serilog セクション）があれば優先し、無ければコード既定値で初期化するハイブリッド設定ローダー。
-/// JSON 使用時も Console Sink の stderr 出力を強制し、CLI 引数で -v / -q / --log-level が明示指定された場合は全 Sink・カテゴリ Override を上書きする。
+/// JSON 使用時も入れ子子ロガーを含む Console Sink の stderr 出力を強制し、CLI 引数で -v / -q / --log-level が明示指定された場合は全 Sink・カテゴリ Override を上書きする。
 /// </summary>
 public static class CliLoggingConfigurator
 {
@@ -85,43 +85,36 @@ public static class CliLoggingConfigurator
             ? levels.ExplicitOverrideLevel.Value.ToString()
             : null;
 
-        // 1. Console Sink を正規化: 常に stderr 固定（standardErrorFromLevel=Verbose）＋明示CLI指定時は閾値・levelSwitch上書き
-        foreach (var entry in rawConfig.GetSection("Serilog:WriteTo").GetChildren())
+        var serilogSection = rawConfig.GetSection("Serilog");
+        if (serilogSection.Exists())
         {
-            var isShorthandConsole =
-                string.Equals(entry.Value, "Console", StringComparison.OrdinalIgnoreCase) &&
-                !entry.GetChildren().Any();
-            var isObjectConsole =
-                string.Equals(entry["Name"], "Console", StringComparison.OrdinalIgnoreCase);
-
-            if (!isShorthandConsole && !isObjectConsole)
-            {
-                continue;
-            }
-
-            if (isShorthandConsole)
-            {
-                flat.Remove(entry.Path);
-                flat[$"{entry.Path}:Name"] = "Console";
-            }
-
-            flat[$"{entry.Path}:Args:standardErrorFromLevel"] = nameof(LogEventLevel.Verbose);
-
-            if (cliLevel is not null)
-            {
-                flat[$"{entry.Path}:Args:restrictedToMinimumLevel"] = cliLevel;
-                flat.Remove($"{entry.Path}:Args:levelSwitch");
-            }
+            NormalizeLoggerSection(serilogSection, flat, cliLevel);
         }
 
-        // 2. 明示CLI指定時は MinimumLevel.Default（スカラー形式含む）と全カテゴリ Override を指定レベルへ統一上書き
+        return new ConfigurationBuilder()
+            .AddInMemoryCollection(flat)
+            .Build();
+    }
+
+    private static void NormalizeLoggerSection(
+        IConfigurationSection loggerSection,
+        Dictionary<string, string?> flat,
+        string? cliLevel)
+    {
+        var writeToSection = loggerSection.GetSection("WriteTo");
+        if (writeToSection.Exists())
+        {
+            NormalizeWriteToEntries(writeToSection, flat, cliLevel);
+        }
+
         if (cliLevel is not null)
         {
-            flat.Remove("Serilog:MinimumLevel");
-            flat.Remove("Serilog:MinimumLevel:ControlledBy");
-            flat["Serilog:MinimumLevel:Default"] = cliLevel;
+            var prefix = loggerSection.Path;
+            flat.Remove($"{prefix}:MinimumLevel");
+            flat.Remove($"{prefix}:MinimumLevel:ControlledBy");
+            flat[$"{prefix}:MinimumLevel:Default"] = cliLevel;
 
-            const string overridePrefix = "Serilog:MinimumLevel:Override:";
+            var overridePrefix = $"{prefix}:MinimumLevel:Override:";
             var overrideKeys = flat.Keys
                 .Where(k => k.StartsWith(overridePrefix, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -130,9 +123,66 @@ public static class CliLoggingConfigurator
                 flat[key] = cliLevel;
             }
         }
+    }
 
-        return new ConfigurationBuilder()
-            .AddInMemoryCollection(flat)
-            .Build();
+    private static void NormalizeWriteToEntries(
+        IConfigurationSection writeToSection,
+        Dictionary<string, string?> flat,
+        string? cliLevel)
+    {
+        foreach (var entry in writeToSection.GetChildren())
+        {
+            var isShorthandConsole =
+                string.Equals(entry.Value, "Console", StringComparison.OrdinalIgnoreCase) &&
+                !entry.GetChildren().Any();
+            var isObjectConsole =
+                string.Equals(entry["Name"], "Console", StringComparison.OrdinalIgnoreCase);
+
+            if (isShorthandConsole)
+            {
+                flat.Remove(entry.Path);
+                flat[$"{entry.Path}:Name"] = "Console";
+                flat[$"{entry.Path}:Args:standardErrorFromLevel"] = nameof(LogEventLevel.Verbose);
+
+                if (cliLevel is not null)
+                {
+                    flat[$"{entry.Path}:Args:restrictedToMinimumLevel"] = cliLevel;
+                }
+            }
+            else if (isObjectConsole)
+            {
+                flat[$"{entry.Path}:Args:standardErrorFromLevel"] = nameof(LogEventLevel.Verbose);
+
+                if (cliLevel is not null)
+                {
+                    flat[$"{entry.Path}:Args:restrictedToMinimumLevel"] = cliLevel;
+                    flat.Remove($"{entry.Path}:Args:levelSwitch");
+                }
+            }
+            else if (cliLevel is not null)
+            {
+                // Console 以外の Sink（File 等）でも、制限付き閾値・levelSwitch が設定されていれば CLI 指定で統一上書きする
+                var thresholdKey = $"{entry.Path}:Args:restrictedToMinimumLevel";
+                var switchKey = $"{entry.Path}:Args:levelSwitch";
+                if (flat.ContainsKey(thresholdKey) || flat.ContainsKey(switchKey))
+                {
+                    flat[thresholdKey] = cliLevel;
+                    flat.Remove(switchKey);
+                }
+            }
+
+            // 入れ子のサブ・ロガー（Name: "Logger" -> Args:configureLogger / Args:configure）も再帰的に正規化する
+            var configureLogger = entry.GetSection("Args:configureLogger");
+            if (configureLogger.Exists())
+            {
+                NormalizeLoggerSection(configureLogger, flat, cliLevel);
+            }
+
+            var configure = entry.GetSection("Args:configure");
+            if (configure.Exists())
+            {
+                NormalizeWriteToEntries(configure, flat, cliLevel);
+            }
+        }
     }
 }

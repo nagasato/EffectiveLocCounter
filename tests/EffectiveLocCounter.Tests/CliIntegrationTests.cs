@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using EffectiveLocCounter.Cli;
 using EffectiveLocCounter.Core.IO;
@@ -234,6 +235,57 @@ public sealed class CliIntegrationTests
             Assert.Equal(2, lines.Length); // header + A.cs のみ（ログ混入なし）
             Assert.StartsWith("フォルダパス\t", lines[0]);
             Assert.StartsWith(".\tA.cs\t", lines[1]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CliProcess_VerboseWritesDebugLogsOnlyToStderr_AndTsvOnlyToStdout()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"eloc_cli_proc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(tempRoot, "A.cs"), "public class A { public int Run() => 1; }");
+            var cliDll = Path.Combine(AppContext.BaseDirectory, "EffectiveLocCounter.Cli.dll");
+            Assert.True(File.Exists(cliDll), $"CLI アセンブリが見つかりません: {cliDll}");
+
+            var psi = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add(cliDll);
+            psi.ArgumentList.Add(tempRoot);
+            psi.ArgumentList.Add("--verbose");
+
+            using var process = Process.Start(psi);
+            Assert.NotNull(process);
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+
+            Assert.Equal(CliExitCodes.Success, process.ExitCode);
+            var lines = stdout.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, lines.Length);
+            Assert.StartsWith("フォルダパス\t", lines[0]);
+            Assert.StartsWith(".\tA.cs\t", lines[1]);
+            Assert.DoesNotContain(" DBG] ", stdout);
+            Assert.DoesNotContain(" INF] ", stdout);
+
+            Assert.Contains(" INF] ", stderr);
+            Assert.Contains(" DBG] ", stderr);
         }
         finally
         {

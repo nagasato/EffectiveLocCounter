@@ -39,20 +39,48 @@ internal sealed class UnhandledExceptionCoordinator
             return false;
         }
 
-        _logger.LogCritical(
-            exception,
-            "未処理例外が発生したためアプリケーションを終了します ({ExceptionSource})。",
-            source);
+        try
+        {
+            try
+            {
+                _logger.LogCritical(
+                    exception,
+                    "未処理例外が発生したためアプリケーションを終了します ({ExceptionSource})。",
+                    source);
+            }
+            catch
+            {
+                // ログ記録失敗時も後続の通知・終了処理を続行する
+            }
 
-        _flushLogs();
+            try
+            {
+                _flushLogs();
+            }
+            catch
+            {
+                // フラッシュ失敗時も後続の通知・終了処理を続行する
+            }
 
-        var message =
-            $"予期しないエラーが発生したため、アプリケーションを終了します。\n\n" +
-            $"詳細: {exception.Message}\n\n" +
-            $"ログ保存先:\n{_logDirectoryPath}";
+            try
+            {
+                var message =
+                    $"予期しないエラーが発生したため、アプリケーションを終了します。\n\n" +
+                    $"詳細: {exception.Message}\n\n" +
+                    $"ログ保存先:\n{_logDirectoryPath}";
 
-        _showErrorDialog(message, exception);
-        _exitProcess(1);
+                _showErrorDialog(message, exception);
+            }
+            catch
+            {
+                // ダイアログ表示失敗時も必ずプロセスを終了する
+            }
+        }
+        finally
+        {
+            _exitProcess(1);
+        }
+
         return true;
     }
 

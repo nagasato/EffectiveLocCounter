@@ -71,4 +71,29 @@ public sealed class UnhandledExceptionCoordinatorTests
         Assert.Equal(LogLevel.Error, record.Level);
         Assert.Same(ex, record.Exception);
     }
+
+    [Fact]
+    public void HandleFatalException_GuaranteesExitEvenWhenFlushOrDialogThrows()
+    {
+        var logger = new FakeLogger<UnhandledExceptionCoordinator>();
+        var exitCodes = new List<int>();
+        var dialogAttempted = false;
+
+        var coordinator = new UnhandledExceptionCoordinator(
+            logger,
+            @"C:\Logs\EffectiveLocCounter",
+            flushLogs: () => throw new IOException("flush 失敗"),
+            showErrorDialog: (_, _) =>
+            {
+                dialogAttempted = true;
+                throw new InvalidOperationException("dialog 失敗");
+            },
+            exitProcess: code => exitCodes.Add(code));
+
+        var handled = coordinator.HandleFatalException(new Exception("元例外"), "Application.ThreadException");
+
+        Assert.True(handled);
+        Assert.True(dialogAttempted);
+        Assert.Equal([1], exitCodes);
+    }
 }

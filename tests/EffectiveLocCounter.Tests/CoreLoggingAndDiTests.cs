@@ -127,6 +127,39 @@ public sealed class CoreLoggingAndDiTests
     }
 
     [Fact]
+    public async Task DirectoryScanner_LogsShiftJisFallbackOnlyOncePerFile()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"eloc_sjis_once_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            var sjisFile = Path.Combine(tempRoot, "Legacy.cs");
+            var bytes = Encoding.GetEncoding(932).GetBytes("// 日本語コメント\npublic class Legacy { public int Run() => 1; }\n");
+            await File.WriteAllBytesAsync(sjisFile, bytes);
+
+            var encodingLogger = new FakeLogger<TextEncodingDetector>();
+            var detector = new TextEncodingDetector(encodingLogger);
+            var scanner = new DirectoryScanner(new AnalyzerRegistry([new CSharpLineAnalyzer()]), detector);
+
+            var summary = await scanner.ScanAsync(tempRoot, new AnalysisOptions());
+            Assert.Single(summary.Files);
+            Assert.Equal("Shift_JIS", summary.Files[0].DetectedEncoding);
+
+            // 先頭 4KB プレフィックス読込では警告を抑止し、全文読込時の 1 回のみ記録されること
+            var fallbackRecords = encodingLogger.Collector.GetSnapshot().Where(r => r.Id.Id == 2003).ToList();
+            Assert.Single(fallbackRecords);
+            Assert.Equal(LogLevel.Warning, fallbackRecords[0].Level);
+            Assert.Equal(sjisFile, GetStateValue(fallbackRecords[0], "FilePath"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SettingsStore_LogsWarningWithExceptionWhenLoadOrDefaultFallsBack()
     {
         var tempFile = Path.Combine(Path.GetTempPath(), $"eloc_bad_cfg_{Guid.NewGuid():N}.json");

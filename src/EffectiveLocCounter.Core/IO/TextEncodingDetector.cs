@@ -65,13 +65,13 @@ public sealed class TextEncodingDetector
         }
 
         var slice = totalRead == toRead ? buffer : buffer[..totalRead];
-        return DecodeBytesCore(slice, isTruncatedPrefix: fs.Length > totalRead, filePath);
+        return DecodeBytesCore(slice, isTruncatedPrefix: fs.Length > totalRead, filePath, logFallback: false);
     }
 
     public TextReadResult DecodeBytes(byte[] bytes, bool isTruncatedPrefix = false)
-        => DecodeBytesCore(bytes, isTruncatedPrefix, filePath: null);
+        => DecodeBytesCore(bytes, isTruncatedPrefix, filePath: null, logFallback: true);
 
-    private TextReadResult DecodeBytesCore(byte[] bytes, bool isTruncatedPrefix, string? filePath)
+    private TextReadResult DecodeBytesCore(byte[] bytes, bool isTruncatedPrefix, string? filePath, bool logFallback = true)
     {
         if (bytes.Length == 0)
         {
@@ -133,8 +133,11 @@ public sealed class TextEncodingDetector
         }
         catch (DecoderFallbackException)
         {
-            // 6. Shift_JIS (CP932) フォールバック
-            _logger.EncodingFallbackToShiftJis(filePath ?? "<bytes>", "Shift_JIS");
+            // 6. Shift_JIS (CP932) フォールバック（プレフィックス読込時は重複警告を抑止する）
+            if (logFallback)
+            {
+                _logger.EncodingFallbackToShiftJis(filePath ?? "<bytes>", "Shift_JIS");
+            }
             var text = ShiftJisEncoding.GetString(bytes);
             return new TextReadResult(false, text, "Shift_JIS", isTruncatedPrefix);
         }

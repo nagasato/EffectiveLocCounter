@@ -69,9 +69,8 @@ internal static class WinFormsLoggingConfigurator
             try
             {
                 var expanded = Environment.ExpandEnvironmentVariables(rawPath);
-                var resolved = Path.IsPathRooted(expanded)
-                    ? expanded
-                    : Path.GetFullPath(expanded, baseDirectory);
+                // Serilog.Sinks.File (PathRoller) と同様に作業ディレクトリ基準で絶対パス化する
+                var resolved = Path.GetFullPath(expanded);
                 var dir = Path.GetDirectoryName(resolved);
                 if (!string.IsNullOrWhiteSpace(dir) && seen.Add(dir))
                 {
