@@ -1,93 +1,223 @@
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Tests.TestSupport;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.Analyzers;
 
-public sealed class PreprocessorTests
+public sealed class PreprocessorDiMergeTests
 {
     private static FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
-        => CSharpAnalyzerTestHelper.Analyze(code, options, "Cond.cs");
+        => CSharpAnalyzerTestHelper.Analyze(code, options, "Service.cs");
 
     [Fact]
-    public void ThreeWayIfElifElse_AllBranchesAnalyzedWithFullAst()
+    public void ExcludeAttributesFalse_CrossIfDiFieldOrMerge_DoesNotCollateralExcludeFieldAttributes()
     {
         var code = """
-            public class PlatformHelper
+            public class DiagnosticService
             {
-                public string GetTarget()
+                [Inject]
+                private readonly ILogger _logger;
+                [Inject] private readonly IOrderRepository _repo;
+
+                public DiagnosticService(ILogger logger, IOrderRepository repo)
                 {
-            #if NET10_0
-                    // net10 comment
-                    return "net10";
-            #elif NET8_0
-                    // net8 comment
-                    return "net8";
-            #else
-                    // fallback comment
-                    return "other";
-            #endif
-                }
-            }
-            """;
-
-        var result = Analyze(code);
-        Assert.Equal(4, result.Breakdown.PreprocessorDirectiveLines);
-        Assert.Equal(3, result.Breakdown.CommentLines); // 3つのブランチすべてのコメントがAST除外される
-        // Logic: class, method, return "net10", return "net8", return "other" = 5
-        Assert.Equal(5, result.EffectiveLines);
-    }
-
-    [Fact]
-    public void NegatedCompoundCondition_BothBranchesAnalyzedWithFullAst()
-    {
-        var code = """
-            public class ConditionalService
-            {
             #if DEBUG && !TRACE
-                // debug comment
-                public string DebugName { get; set; }
-                public int GetDebug() => 1;
+                    _logger = logger;
+                    _repo = repo;
             #else
-                // release comment
-                public string ReleaseName { get; set; }
-                public int GetRelease() => 2;
-            #endif
-            }
-            """;
-
-        var result = Analyze(code);
-        Assert.Equal(3, result.Breakdown.PreprocessorDirectiveLines);
-        Assert.Equal(2, result.Breakdown.CommentLines);
-        Assert.Equal(2, result.Breakdown.AutoPropertyLines);
-        Assert.Equal(LineClassification.Comment, result.LineDetails![3].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails[4].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);
-        Assert.Equal(LineClassification.Comment, result.LineDetails[7].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails[8].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);
-        Assert.Equal(3, result.EffectiveLines); // class + GetDebug + GetRelease
-    }
-
-    [Fact]
-    public void UnreachableIfFalseBlock_SafelyClassifiedByFallback()
-    {
-        var code = """
-            public class Legacy
-            {
-                public void Run()
-                {
-            #if false
-                    // dead comment
-                    var x = 1;
+                    Console.WriteLine("release");
             #endif
                 }
             }
             """;
 
-        var result = Analyze(code);
-        Assert.Equal(LineClassification.Comment, result.LineDetails![5].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[6].PrimaryClassification);
-        Assert.Equal(3, result.EffectiveLines); // class, Run, var x = 1
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(0, attrOff.Breakdown.AttributeLines);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![2].PrimaryClassification);         // [Inject]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[3].PrimaryClassification);  // _logger
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);          // [Inject] _repo
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[9].PrimaryClassification);  // _logger = logger;
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[10].PrimaryClassification); // _repo = repo;
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[12].PrimaryClassification);         // Console.WriteLine
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![2].PrimaryClassification);      // [Inject]
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);   // _logger
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);   // [Inject] _repo
+    }
+
+    [Fact]
+    public void CrossIfSameLineMultipleDiFields_MergesTokenExclusionsAcrossBranches()
+    {
+        // 同一行の2つの readonly フィールドが別々の #if FOO / #elif BAR で配線され、#else では配線されないケース
+        var code = """
+            public class MultiBranchService
+            {
+                private readonly IFooService _foo; private readonly IBarService _bar;
+                [Inject] private readonly IFooService _attrFoo; private readonly IBarService _attrBar;
+                private readonly IFooService _wired; private readonly int _unwired;
+
+                public MultiBranchService(IFooService foo, IBarService bar)
+                {
+            #if FOO
+                    _foo = foo;
+                    _attrFoo = foo;
+                    _wired = foo;
+            #elif BAR
+                    _bar = bar;
+                    _attrBar = bar;
+            #else
+                    Console.WriteLine("none");
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // _foo (FOO) + _bar (BAR) の両方がトークン単位マージされ、行全体が DiBoilerplate として除外される
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![2].PrimaryClassification);
+        // [Inject] は ExcludeAttributes = false のため未除外のまま残り、Logic として保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[3].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // _unwired はどのブランチでもDI配線されないため Logic として保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // ExcludeAttributes = true では [Inject] + _attrFoo (FOO) + _attrBar (BAR) の全トークンが除外され DiBoilerplate
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[3].PrimaryClassification);
+        Assert.True(attrOn.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.Attribute));
+        Assert.True(attrOn.LineDetails[3].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // 非DIフィールド同居行は依然 Logic 保護
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[4].PrimaryClassification);
+    }
+
+    [Fact]
+    public void NestedIfBranchDiFields_MergesTokenExclusionsIntoSecondaryResolvingProjection()
+    {
+        // #if A 内で宣言された readonly フィールドが {A} パスで先に Logic 解決され、
+        // 後続の {A, B} パス（ネストした #if B）で DI 配線が検出されるケース
+        var code = """
+            public class NestedBranchService
+            {
+            #if A
+                private readonly IFooService _foo;
+                [Inject] private readonly IBarService _bar;
+                private readonly IBazService _baz; private readonly int _unwired;
+            #endif
+
+                public NestedBranchService(IFooService foo, IBarService bar, IBazService baz)
+                {
+            #if A
+            #if B
+                    _foo = foo;
+                    _bar = bar;
+                    _baz = baz;
+            #endif
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // {A} で解決された #if A 内フィールドが {A, B} の DI 判定をマージして DiBoilerplate に再分類される
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![3].PrimaryClassification);
+        // inline [Inject] は ExcludeAttributes = false のため Logic のまま保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        // 同一行に非DIフィールド _unwired が同居するため Logic 保護される
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);
+        Assert.True(attrOff.LineDetails[5].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[4].PrimaryClassification);
+        Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.Attribute));
+        Assert.True(attrOn.LineDetails[4].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        Assert.Equal(LineClassification.Logic, attrOn.LineDetails[5].PrimaryClassification);
+    }
+
+    [Fact]
+    public void CrossIfSharedSpanBetweenFieldAndAttribute_DoesNotExcludeDestinationAttribute()
+    {
+        // #if/#else により同一位置のトークン "Inject" が一方のパスではDI配線された readonly フィールド名、
+        // もう一方のパスでは属性名 [Inject] として解釈されるケース
+        var code = """
+            public class SharedTokenService
+            {
+            #if AS_FIELD
+                private readonly IOrderRepository
+            #else
+                [
+            #endif
+                Inject
+            #if AS_FIELD
+                ;
+            #else
+                ]
+                public void Run() { }
+            #endif
+
+                public SharedTokenService(IOrderRepository repo)
+                {
+            #if AS_FIELD
+                    Inject = repo;
+            #endif
+                }
+            }
+            """;
+
+        var attrOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = false,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // プライマリ射影では AttributeListSyntax 配下のため、DIマージで道連れ除外されず Logic を維持
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails![7].PrimaryClassification);
+        Assert.False(attrOff.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[18].PrimaryClassification);
+
+        var attrOn = Analyze(code, new AnalysisOptions
+        {
+            ExcludeAttributes = true,
+            ExcludeFieldsAndConstants = false,
+            ExcludeDiBoilerplate = true
+        });
+        // ExcludeAttributes = true では属性として除外され、DiBoilerplate には誤分類されない
+        Assert.Equal(LineClassification.Attribute, attrOn.LineDetails![7].PrimaryClassification);
+        Assert.False(attrOn.LineDetails[7].MatchedRules.HasFlag(LineRuleFlags.DiBoilerplate));
     }
 
     [Fact]
@@ -362,83 +492,6 @@ public sealed class PreprocessorTests
     }
 
     [Fact]
-    public void NestedIfWithElifAndElse_AllBranchesAnalyzedWithFullAst()
-    {
-        var code = """
-            public class PlatformConfig
-            {
-            #if OUTER
-                #if INNER_A
-                    public string Name { get; set; }
-                    public int GetA() => 1;
-                #elif INNER_B
-                    public string Value { get; init; }
-                    public int GetB() => 2;
-                #else
-                    public string Fallback { get; set; }
-                    public int GetFallback() => 3;
-                #endif
-            #endif
-            }
-            """;
-
-        var result = Analyze(code);
-        // いずれのネスト分岐も ParseTokens フォールバックではなく完全ASTを通るため AutoProperty として除外される
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![4].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails[7].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails[10].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[11].PrimaryClassification);
-        Assert.Equal(4, result.EffectiveLines); // class + GetA + GetB + GetFallback
-    }
-
-    [Fact]
-    public void NestedElifInsideNegatedParentAndCompoundConditions_AnalyzedWithFullAst()
-    {
-        // 親が #if !DEBUG の #else 内（DEBUG が必須）にあるネスト #if / #elif
-        var codeNegatedParent = """
-            public class NegatedParentSample
-            {
-            #if !DEBUG
-                public string ReleaseProp { get; set; }
-            #else
-                #if INNER_A
-                    public string DebugA { get; set; }
-                #elif INNER_B
-                    public string DebugB { get; init; }
-                #endif
-            #endif
-            }
-            """;
-
-        var resNeg = Analyze(codeNegatedParent);
-        Assert.Equal(LineClassification.AutoProperty, resNeg.LineDetails![3].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, resNeg.LineDetails[6].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, resNeg.LineDetails[8].PrimaryClassification);
-        Assert.Equal(1, resNeg.EffectiveLines); // class のみ
-
-        // 複合親条件 (OUTER_A && !OUTER_B) かつ #elif に論理和 (INNER_A || INNER_B) を含むネスト分岐
-        var codeCompound = """
-            public class CompoundConditionSample
-            {
-            #if OUTER_A && !OUTER_B
-                #if INNER_A
-                    public string PropA { get; set; }
-                #elif INNER_A || INNER_B
-                    public string PropB { get; init; }
-                #endif
-            #endif
-            }
-            """;
-
-        var resCompound = Analyze(codeCompound);
-        Assert.Equal(LineClassification.AutoProperty, resCompound.LineDetails![4].PrimaryClassification);
-        Assert.Equal(LineClassification.AutoProperty, resCompound.LineDetails[6].PrimaryClassification);
-        Assert.Equal(1, resCompound.EffectiveLines); // class のみ
-    }
-
-    [Fact]
     public void NestedIfWithElif_CombinedWithPureDiConstructorMerge()
     {
         var code = """
@@ -629,120 +682,5 @@ public sealed class PreprocessorTests
         Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);         // {
         Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[11].PrimaryClassification); // _logger = logger;
         Assert.Equal(LineClassification.Logic, result.LineDetails[12].PrimaryClassification);         // }
-    }
-
-    [Fact]
-    public void SourceUndefAndDefine_ReflectedInConditionSolver()
-    {
-        var code = """
-            #undef B
-            public class UndefSample
-            {
-            #if (A || B) && !C
-                public string Value { get; set; }
-            #endif
-            }
-            """;
-
-        var result = Analyze(code);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![4].PrimaryClassification);
-        Assert.Equal(1, result.EffectiveLines); // class のみ
-    }
-
-    [Fact]
-    public void SharedSymbolAcrossMoreThanEightBlocks_PrioritizedWithinPassBudget()
-    {
-        var code = """
-            public class SharedSymbolSample
-            {
-            #if COMMON || S1
-                public string P1 { get; set; }
-            #endif
-            #if COMMON || S2
-                public string P2 { get; set; }
-            #endif
-            #if COMMON || S3
-                public string P3 { get; set; }
-            #endif
-            #if COMMON || S4
-                public string P4 { get; set; }
-            #endif
-            #if COMMON || S5
-                public string P5 { get; set; }
-            #endif
-            #if COMMON || S6
-                public string P6 { get; set; }
-            #endif
-            #if COMMON || S7
-                public string P7 { get; set; }
-            #endif
-            #if COMMON || S8
-                public string P8 { get; set; }
-            #endif
-            #if S9 || COMMON
-                public string P9 { get; set; }
-            #endif
-            }
-            """;
-
-        var result = Analyze(code);
-        Assert.Equal(9, result.Breakdown.AutoPropertyLines);
-        Assert.Equal(1, result.EffectiveLines); // class のみ
-    }
-
-    [Fact]
-    public void ManyVariableConditionSatisfiedBySingleSymbol_NotTruncatedBySearchBudget()
-    {
-        var code = """
-            public class WideConditionSample
-            {
-            #if (A != B) && (!C || D) && (!E || F) && (!G || H) && (!I || J) && (!K || L)
-                public string Prop { get; set; }
-            #endif
-            }
-            """;
-
-        var result = Analyze(code);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![3].PrimaryClassification);
-        Assert.Equal(1, result.EffectiveLines); // class のみ
-    }
-
-    [Fact]
-    public void ConditionalDefineInsideIfBlock_StillCollectsFollowingUnresolvedSection()
-    {
-        var code = """
-            #if DEBUG
-            #define LOCAL
-            public class ConditionalDefineSample
-            {
-                public string Name { get; set; }
-            }
-            #endif
-            """;
-
-        var result = Analyze(code);
-        Assert.Equal(LineClassification.AutoProperty, result.LineDetails![4].PrimaryClassification);
-        Assert.Equal(1, result.EffectiveLines); // class のみ
-    }
-
-    [Fact]
-    public void LargeElifChain_SkipsExpensiveRankingAndResolvesFirstEightBranchesWithAst()
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("public class LargeChain");
-        sb.AppendLine("{");
-        for (var i = 1; i <= 120; i++)
-        {
-            sb.AppendLine(i == 1 ? $"#if SYM_{i}" : $"#elif SYM_{i}");
-            sb.AppendLine($"    public string P{i} {{ get; set; }}");
-        }
-        sb.AppendLine("#else");
-        sb.AppendLine("    public string Fallback { get; set; }");
-        sb.AppendLine("#endif");
-        sb.AppendLine("}");
-
-        var result = Analyze(sb.ToString());
-        // プライマリ（#else）＋先頭8ブランチの自動プロパティが完全ASTで除外される
-        Assert.Equal(9, result.Breakdown.AutoPropertyLines);
     }
 }

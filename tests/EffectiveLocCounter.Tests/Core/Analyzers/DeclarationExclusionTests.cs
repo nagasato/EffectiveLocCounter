@@ -1,7 +1,7 @@
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Tests.TestSupport;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.Analyzers;
 
 public sealed class DeclarationExclusionTests
 {

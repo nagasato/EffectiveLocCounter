@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using EffectiveLocCounter.WinForms;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.WinForms;
 
 public sealed class GridViewStateTests
 {

@@ -1,10 +1,7 @@
-using EffectiveLocCounter.Cli;
-using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
-using EffectiveLocCounter.Tests.TestSupport;
 using EffectiveLocCounter.WinForms;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.WinForms;
 
 public sealed class FontSettingsTests
 {
@@ -198,86 +195,5 @@ public sealed class FontSettingsTests
         Assert.Equal(13.5f, replaced.UiFont.Size);
         Assert.True(replaced.UiFont.Bold);
         Assert.True(replaced.UiFont.Italic);
-    }
-
-    [Fact]
-    public void SettingsStore_RoundTripsDisplaySettings_AndPreservesNullForLegacyJson()
-    {
-        using var temp = new TempDirectoryScope("eloc_font");
-        var settingsPath = temp.Combine("settings.json");
-        var legacyPath = temp.Combine("legacy.json");
-
-        var settings = new AppSettings
-        {
-            Display = new DisplaySettings
-            {
-                CodePreviewFont = new FontSetting { FamilyName = "UDEV Gothic", Size = 11.5f, Bold = true, Italic = false },
-                GridFont = new FontSetting { FamilyName = "Meiryo UI", Size = 10.0f, Bold = false, Italic = true },
-                UiFont = new FontSetting { FamilyName = "Yu Gothic UI", Size = 12.0f, Bold = true, Italic = true }
-            }
-        };
-
-        var store = new SettingsStore();
-        store.Save(settings, settingsPath);
-
-        var loadedStrict = store.LoadStrict(settingsPath);
-        var loadedDefault = store.LoadOrDefault(settingsPath);
-
-        foreach (var loaded in new[] { loadedStrict, loadedDefault })
-        {
-            Assert.NotNull(loaded.Display);
-            Assert.Equal("UDEV Gothic", loaded.Display.CodePreviewFont.FamilyName);
-            Assert.Equal(11.5f, loaded.Display.CodePreviewFont.Size);
-            Assert.True(loaded.Display.CodePreviewFont.Bold);
-            Assert.False(loaded.Display.CodePreviewFont.Italic);
-
-            Assert.Equal("Meiryo UI", loaded.Display.GridFont.FamilyName);
-            Assert.Equal(10.0f, loaded.Display.GridFont.Size);
-            Assert.False(loaded.Display.GridFont.Bold);
-            Assert.True(loaded.Display.GridFont.Italic);
-
-            Assert.Equal("Yu Gothic UI", loaded.Display.UiFont.FamilyName);
-            Assert.Equal(12.0f, loaded.Display.UiFont.Size);
-            Assert.True(loaded.Display.UiFont.Bold);
-            Assert.True(loaded.Display.UiFont.Italic);
-        }
-
-        File.WriteAllText(legacyPath, """
-            {
-              "schemaVersion": 1,
-              "lastTargetDirectory": "C:\\Repo",
-              "rules": {},
-              "filters": {},
-              "export": {}
-            }
-            """);
-
-        Assert.Null(store.LoadStrict(legacyPath).Display);
-        Assert.Null(store.LoadOrDefault(legacyPath).Display);
-    }
-
-    [Fact]
-    public async Task CliRunner_AcceptsConfigJsonContainingDisplaySection()
-    {
-        using var temp = new TempDirectoryScope("eloc_cli_font");
-        var tempRoot = temp.Path;
-        var configPath = temp.Combine("settings.json");
-
-        await File.WriteAllTextAsync(temp.Combine("Sample.cs"), "public class Sample { public int Run() => 1; }");
-        var cfg = new AppSettings
-        {
-            Display = new DisplaySettings
-            {
-                CodePreviewFont = new FontSetting { FamilyName = "Consolas", Size = 11.0f, Bold = true }
-            }
-        };
-        new SettingsStore().Save(cfg, configPath);
-
-        using var stdout = new StringWriter();
-        using var stderr = new StringWriter();
-        var exitCode = await CliRunner.RunAsync([tempRoot, "--config", configPath], stdout, stderr);
-
-        Assert.Equal(0, exitCode);
-        Assert.Contains("Sample.cs", stdout.ToString());
     }
 }

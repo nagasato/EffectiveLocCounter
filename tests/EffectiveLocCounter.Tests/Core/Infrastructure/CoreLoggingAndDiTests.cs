@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using EffectiveLocCounter.Core.Analyzers;
 using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.DependencyInjection;
@@ -10,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.Infrastructure;
 
 public sealed class CoreLoggingAndDiTests
 {
@@ -45,6 +44,7 @@ public sealed class CoreLoggingAndDiTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task DirectoryScanner_LogsStartCompleteSkipsAndSyntaxWarning()
     {
         using var temp = new TempDirectoryScope("eloc_log");
@@ -94,6 +94,7 @@ public sealed class CoreLoggingAndDiTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void TextEncodingDetector_LogsWarningOnShiftJisFallback()
     {
         var logger = new FakeLogger<TextEncodingDetector>();
@@ -114,6 +115,7 @@ public sealed class CoreLoggingAndDiTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task DirectoryScanner_LogsShiftJisFallbackOnlyOncePerFile()
     {
         using var temp = new TempDirectoryScope("eloc_sjis_once");
@@ -139,24 +141,7 @@ public sealed class CoreLoggingAndDiTests
     }
 
     [Fact]
-    public void SettingsStore_LogsWarningWithExceptionWhenLoadOrDefaultFallsBack()
-    {
-        using var temp = new TempDirectoryScope("eloc_bad_cfg");
-        var tempFile = temp.Combine("settings.json");
-        File.WriteAllText(tempFile, "{ invalid json");
-        var logger = new FakeLogger<SettingsStore>();
-        var store = new SettingsStore(logger);
-
-        var settings = store.LoadOrDefault(tempFile);
-        Assert.NotNull(settings);
-
-        var record = Assert.Single(logger.Collector.GetSnapshot(), r => r.Id.Id == 2010);
-        Assert.Equal(LogLevel.Warning, record.Level);
-        Assert.IsType<JsonException>(record.Exception);
-        Assert.Equal(tempFile, GetStateValue(record, "SettingsPath"));
-    }
-
-    [Fact]
+    [Trait("Category", "Integration")]
     public void TabularExporter_LogsCompletedAndFailedEvents()
     {
         using var temp = new TempDirectoryScope("eloc_export");

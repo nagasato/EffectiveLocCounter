@@ -1,6 +1,6 @@
 using EffectiveLocCounter.WinForms.Controls;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.WinForms;
 
 public sealed class LinePreviewTextHelperTests
 {

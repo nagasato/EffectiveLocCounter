@@ -1,7 +1,6 @@
 using EffectiveLocCounter.Core;
-using EffectiveLocCounter.WinForms;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.Infrastructure;
 
 public sealed class AppVersionInfoTests
 {
@@ -65,22 +64,5 @@ public sealed class AppVersionInfoTests
 
         Assert.Equal("1.0.0-rc.1", display);
         Assert.StartsWith("1.0.0-rc.1", detailed);
-    }
-
-    [Fact]
-    public void WindowTitleHelper_FormatsTitleWithAndWithoutVersion()
-    {
-        Assert.Equal(
-            "EffectiveLocCounter v1.0.0-rc.1 - 実質的C#コード行数計測 (.NET 10)",
-            WindowTitleHelper.FormatMainWindowTitle("1.0.0-rc.1"));
-        Assert.Equal(
-            "EffectiveLocCounter v1.0.0-rc.1 - 実質的C#コード行数計測 (.NET 10)",
-            WindowTitleHelper.FormatMainWindowTitle("  1.0.0-rc.1  "));
-        Assert.Equal(
-            "EffectiveLocCounter - 実質的C#コード行数計測 (.NET 10)",
-            WindowTitleHelper.FormatMainWindowTitle(null));
-        Assert.Equal(
-            "EffectiveLocCounter - 実質的C#コード行数計測 (.NET 10)",
-            WindowTitleHelper.FormatMainWindowTitle("   "));
     }
 }

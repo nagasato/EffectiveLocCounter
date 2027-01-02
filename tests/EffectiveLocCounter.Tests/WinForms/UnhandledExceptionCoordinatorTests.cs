@@ -2,7 +2,7 @@ using EffectiveLocCounter.WinForms;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.WinForms;
 
 public sealed class UnhandledExceptionCoordinatorTests
 {

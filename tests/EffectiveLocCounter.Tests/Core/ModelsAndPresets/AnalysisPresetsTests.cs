@@ -1,7 +1,7 @@
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Presets;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.ModelsAndPresets;
 
 public sealed class AnalysisPresetsTests
 {

@@ -4,7 +4,7 @@ using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Tests.TestSupport;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.IO;
 
 public sealed class TabularExporterTests
 {
@@ -45,6 +45,7 @@ public sealed class TabularExporterTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void ExportToFile_RespectsUtf8BomSetting_AndStringExportHasNoBom()
     {
         var files = new[] { SampleFile(".", "/root", "Program.cs", 10, 5) };

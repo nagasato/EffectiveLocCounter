@@ -1,7 +1,7 @@
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.WinForms;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.WinForms;
 
 public sealed class ScanDisplayHelperTests
 {
