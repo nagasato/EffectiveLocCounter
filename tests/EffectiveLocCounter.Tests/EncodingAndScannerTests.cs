@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using EffectiveLocCounter.Core.Analyzers;
 using EffectiveLocCounter.Core.Analyzers.CSharp;
@@ -532,5 +533,176 @@ public sealed class EncodingAndScannerTests
         Assert.NotNull(directWithDetails.LineDetails);
         Assert.Equal(expectedTotal, scanWithDetails.LineDetails.Count);
         Assert.Equal(directWithDetails.LineDetails, scanWithDetails.LineDetails);
+    }
+
+    [Fact]
+    public void TextEncodingDetector_DetectsUtf32LeAndBeBom_AndEmptyContent()
+    {
+        var sample = "// 日本語\nclass C {}\n";
+        var detector = new TextEncodingDetector();
+
+        var utf32LeEnc = new UTF32Encoding(bigEndian: false, byteOrderMark: true);
+        var utf32LeBytes = utf32LeEnc.GetPreamble().Concat(utf32LeEnc.GetBytes(sample)).ToArray();
+        var leResult = detector.DecodeBytes(utf32LeBytes);
+        Assert.False(leResult.IsBinary);
+        Assert.Equal("UTF-32 LE (BOM)", leResult.DetectedEncoding);
+        Assert.Equal(sample, leResult.Content);
+
+        var utf32BeEnc = new UTF32Encoding(bigEndian: true, byteOrderMark: true);
+        var utf32BeBytes = utf32BeEnc.GetPreamble().Concat(utf32BeEnc.GetBytes(sample)).ToArray();
+        var beResult = detector.DecodeBytes(utf32BeBytes);
+        Assert.False(beResult.IsBinary);
+        Assert.Equal("UTF-32 BE (BOM)", beResult.DetectedEncoding);
+        Assert.Equal(sample, beResult.Content);
+
+        var emptyResult = detector.DecodeBytes([]);
+        Assert.False(emptyResult.IsBinary);
+        Assert.Equal(string.Empty, emptyResult.Content);
+        Assert.Equal("UTF-8", emptyResult.DetectedEncoding);
+
+        using var temp = new TempDirectoryScope("eloc_empty_file");
+        var emptyFile = temp.Combine("Empty.cs");
+        File.WriteAllBytes(emptyFile, []);
+
+        var prefixEmpty = detector.ReadPrefixAutoDetect(emptyFile);
+        Assert.False(prefixEmpty.IsBinary);
+        Assert.Equal(string.Empty, prefixEmpty.Content);
+        Assert.Equal("UTF-8", prefixEmpty.DetectedEncoding);
+        Assert.False(prefixEmpty.IsTruncated);
+
+        var fullEmpty = detector.ReadAllTextAutoDetect(emptyFile);
+        Assert.False(fullEmpty.IsBinary);
+        Assert.Equal(string.Empty, fullEmpty.Content);
+        Assert.Equal("UTF-8", fullEmpty.DetectedEncoding);
+        Assert.False(fullEmpty.IsTruncated);
+    }
+
+    [Fact]
+    public void TextEncodingDetector_TruncatedPrefix_TrimsIncompleteUtf8AndUtf16Tails()
+    {
+        var detector = new TextEncodingDetector();
+        var utf8NoBom = new UTF8Encoding(false);
+        var utf8Bom = new UTF8Encoding(true);
+
+        // 3バイト文字 'あ' と 4バイト文字 '😀' の途中切れ（BOMなし）
+        var full3 = utf8NoBom.GetBytes("abあ");
+        Assert.Equal("ab", detector.DecodeBytes(full3[..^1], isTruncatedPrefix: true).Content);
+        Assert.Equal("UTF-8", detector.DecodeBytes(full3[..^1], isTruncatedPrefix: true).DetectedEncoding);
+        Assert.Equal("ab", detector.DecodeBytes(full3[..^2], isTruncatedPrefix: true).Content);
+
+        var full4 = utf8NoBom.GetBytes("a😀");
+        for (var cut = 1; cut <= 3; cut++)
+        {
+            var r = detector.DecodeBytes(full4[..^cut], isTruncatedPrefix: true);
+            Assert.Equal("UTF-8", r.DetectedEncoding);
+            Assert.Equal("a", r.Content);
+            Assert.True(r.IsTruncated);
+        }
+
+        // BOM付き UTF-8 の途中切れ
+        var bomFull = utf8Bom.GetPreamble().Concat(utf8NoBom.GetBytes("okあ")).ToArray();
+        var bomResult = detector.DecodeBytes(bomFull[..^1], isTruncatedPrefix: true);
+        Assert.Equal("UTF-8 (BOM)", bomResult.DetectedEncoding);
+        Assert.Equal("ok", bomResult.Content);
+        Assert.True(bomResult.IsTruncated);
+
+        // 実ファイルの ReadPrefixAutoDetect でも途中切れマルチバイトを安全に切り落とす
+        using var temp = new TempDirectoryScope("eloc_utf8_trunc");
+        var filePath = temp.Combine("Trunc.cs");
+        File.WriteAllBytes(filePath, utf8NoBom.GetBytes("// あいう"));
+        // "// " (3) + 'あ' (3) + 'い' 先頭2バイト = 8バイト
+        var filePrefix = detector.ReadPrefixAutoDetect(filePath, maxBytes: 8);
+        Assert.True(filePrefix.IsTruncated);
+        Assert.Equal("UTF-8", filePrefix.DetectedEncoding);
+        Assert.Equal("// あ", filePrefix.Content);
+
+        // UTF-16 LE / BE（BOMあり）奇数バイト切り詰め
+        var u16LeBytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("ABC")).ToArray();
+        var u16LeResult = detector.DecodeBytes(u16LeBytes[..^1], isTruncatedPrefix: true);
+        Assert.Equal("UTF-16 LE (BOM)", u16LeResult.DetectedEncoding);
+        Assert.Equal("AB", u16LeResult.Content);
+
+        var u16BeBytes = Encoding.BigEndianUnicode.GetPreamble().Concat(Encoding.BigEndianUnicode.GetBytes("ABC")).ToArray();
+        var u16BeResult = detector.DecodeBytes(u16BeBytes[..^1], isTruncatedPrefix: true);
+        Assert.Equal("UTF-16 BE (BOM)", u16BeResult.DetectedEncoding);
+        Assert.Equal("AB", u16BeResult.Content);
+    }
+
+    [Fact]
+    public async Task DirectoryScanner_ThrowsOnMissingRoot_ReportsProgress_AndSupportsCancellation()
+    {
+        var scanner = CreateScanner();
+        using var temp = new TempDirectoryScope("eloc_scan_ctrl");
+
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            scanner.ScanAsync(temp.Combine("missing"), new AnalysisOptions()));
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            scanner.ScanAsync("   ", new AnalysisOptions()));
+
+        await File.WriteAllTextAsync(temp.Combine("A.cs"), "class A {}");
+        await File.WriteAllTextAsync(temp.Combine("B.cs"), "class B {}");
+        await File.WriteAllTextAsync(temp.Combine("C.cs"), "class C {}");
+
+        var progress = new SyncProgress<ScanProgress>();
+        var summary = await scanner.ScanAsync(temp.Path, new AnalysisOptions(), progress);
+        Assert.Equal(3, summary.TotalFileCount);
+
+        var reports = progress.Items.ToArray();
+        Assert.True(reports.Length >= 2);
+        Assert.Equal(0, reports[0].ProcessedFiles);
+        Assert.Equal(3, reports[0].DiscoveredFiles);
+        Assert.Equal(3, reports[^1].ProcessedFiles);
+        Assert.Equal(3, reports[^1].DiscoveredFiles);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            scanner.ScanAsync(temp.Path, new AnalysisOptions(), cancellationToken: cts.Token));
+    }
+
+    [Fact]
+    public void AnalyzerRegistry_NormalizesExtensionsAndResolvesCaseInsensitive()
+    {
+        var registry = new AnalyzerRegistry([new CSharpLineAnalyzer(), new StubAnalyzer(["vb", ".SQL"])]);
+
+        Assert.Contains(".cs", registry.SupportedExtensions);
+        Assert.Contains(".vb", registry.SupportedExtensions);
+        Assert.Contains(".sql", registry.SupportedExtensions);
+
+        Assert.True(registry.IsSupportedFile("Test.CS"));
+        Assert.IsType<CSharpLineAnalyzer>(registry.Resolve("Test.CS"));
+        Assert.True(registry.IsSupportedFile("Query.sql"));
+        Assert.IsType<StubAnalyzer>(registry.Resolve("Module.VB"));
+
+        Assert.False(registry.IsSupportedFile("README"));
+        Assert.False(registry.IsSupportedFile("note.txt"));
+        Assert.Null(registry.Resolve("note.txt"));
+    }
+
+    private sealed class SyncProgress<T> : IProgress<T>
+    {
+        public ConcurrentQueue<T> Items { get; } = new();
+        public void Report(T value) => Items.Enqueue(value);
+    }
+
+    private sealed class StubAnalyzer(IReadOnlyList<string> extensions) : ISourceLineAnalyzer
+    {
+        public string LanguageId => "stub";
+        public IReadOnlyList<string> SupportedExtensions => extensions;
+        public bool CanAnalyze(string filePath)
+        {
+            var ext = Path.GetExtension(filePath);
+            return extensions.Any(e =>
+                string.Equals(e.StartsWith('.') ? e : "." + e, ext, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public FileAnalysisResult Analyze(
+            string filePath,
+            string rootDirectory,
+            string content,
+            string detectedEncoding,
+            AnalysisOptions options,
+            bool includeLineDetails = false)
+            => throw new NotSupportedException();
     }
 }

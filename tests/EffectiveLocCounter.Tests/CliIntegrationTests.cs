@@ -3,6 +3,7 @@ using System.Text;
 using EffectiveLocCounter.Cli;
 using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Core.Presets;
 using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
@@ -299,5 +300,171 @@ public sealed class CliIntegrationTests
         Assert.Equal(CliExitCodes.Success, mainExitCode);
         Assert.Contains("EffectiveLocCounter.Cli 1.0.0-rc.1", mainStdout.ToString());
         Assert.Equal(string.Empty, mainStderr.ToString());
+    }
+
+    [Fact]
+    public void CliArguments_ParsesAllSupportedOptionsAndAllowsVerboseQuietWithExplicitLogLevel()
+    {
+        Assert.True(CliArguments.TryParse(
+            [
+                "repo",
+                "-f", "csv",
+                "-o", "out.csv",
+                "-c", "cfg.json",
+                "-p", "logic",
+                "--full-path",
+                "--include-breakdown",
+                "--include-total",
+                "--include-excluded-files",
+                "--bom",
+                "--verbose",
+                "--quiet",
+                "--log-level", "Debug",
+                "-h"
+            ],
+            out var parsed,
+            out var error));
+        Assert.Null(error);
+        Assert.Equal("repo", parsed.TargetDirectory);
+        Assert.Equal(ExportFormat.Csv, parsed.Format);
+        Assert.Equal("out.csv", parsed.OutputPath);
+        Assert.Equal("cfg.json", parsed.ConfigPath);
+        Assert.Equal(AnalysisPresetKind.LogicFocused, parsed.Preset);
+        Assert.True(parsed.FullPath);
+        Assert.True(parsed.IncludeBreakdown);
+        Assert.True(parsed.IncludeTotal);
+        Assert.True(parsed.IncludeExcludedFiles);
+        Assert.True(parsed.UseBom);
+        Assert.True(parsed.Verbose);
+        Assert.True(parsed.Quiet);
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, parsed.LogLevel);
+        Assert.True(parsed.ShowHelp);
+
+        var levels = CliLogLevelResolver.ResolveLevels(parsed);
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, levels.RootLevel);
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, levels.ConsoleLevel);
+
+        Assert.True(CliArguments.TryParse(
+            ["repo", "--format", "tsv", "--output", "o.tsv", "--config", "c.json", "--preset", "basic", "--no-bom"],
+            out var longParsed,
+            out var longError));
+        Assert.Null(longError);
+        Assert.Equal(ExportFormat.Tsv, longParsed.Format);
+        Assert.Equal("o.tsv", longParsed.OutputPath);
+        Assert.Equal("c.json", longParsed.ConfigPath);
+        Assert.Equal(AnalysisPresetKind.Basic, longParsed.Preset);
+        Assert.False(longParsed.UseBom);
+
+        Assert.True(CliArguments.TryParse(["-h", "-v", "-q"], out var helpParsed, out var helpError));
+        Assert.Null(helpError);
+        Assert.True(helpParsed.ShowHelp);
+        Assert.Null(helpParsed.TargetDirectory);
+    }
+
+    [Theory]
+    [InlineData("-f")]
+    [InlineData("--format")]
+    [InlineData("-o")]
+    [InlineData("--output")]
+    [InlineData("-c")]
+    [InlineData("--config")]
+    [InlineData("-p")]
+    [InlineData("--preset")]
+    [InlineData("--log-level")]
+    [InlineData("repo", "-f", "json")]
+    [InlineData("repo", "-p", "invalid")]
+    [InlineData("repo", "--log-level", "invalid")]
+    [InlineData("dir1", "dir2")]
+    public void CliArguments_RejectsMissingOptionValuesInvalidValuesAndMultipleFolders(params string[] args)
+    {
+        Assert.False(CliArguments.TryParse(args, out _, out var error));
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public async Task CliRunner_AppliesFullPathBreakdownIncludedExcludedFilesBomAndConfigPrecedence()
+    {
+        using var temp = new TempDirectoryScope("eloc_cli_opts");
+        var tempRoot = temp.Path;
+        var subDir = temp.CreateSubDirectory("Sub");
+        var configPath = temp.Combine("settings.json");
+        var noBomPath = temp.Combine("nobom.tsv");
+        var cfgOutPath = temp.Combine("cfg_out.tsv");
+
+        await File.WriteAllTextAsync(
+            temp.Combine("Sub", "Sample.cs"),
+            "// comment\npublic class Sample { public int Run() => 1; }\n");
+        await File.WriteAllTextAsync(
+            temp.Combine("Gen.Designer.cs"),
+            "public class Gen { public int X() => 1; }\n");
+
+        // 1. stdout: --full-path --include-breakdown --include-excluded-files --bom
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var exitCode = await CliRunner.RunAsync(
+            [tempRoot, "--full-path", "--include-breakdown", "--include-excluded-files", "--bom"],
+            stdout, stderr);
+
+        Assert.Equal(CliExitCodes.Success, exitCode);
+        var text = stdout.ToString();
+        Assert.StartsWith("\uFEFF", text);
+        var lines = text.TrimStart('\uFEFF').Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(23, lines[0].Split('\t').Length);
+        Assert.Contains(subDir, text);
+        Assert.Contains("Gen.Designer.cs\t1\t0", text);
+
+        // 2. -o + --no-bom: ファイル保存で BOM なし
+        using var stdoutNoBom = new StringWriter();
+        using var stderrNoBom = new StringWriter();
+        var exitNoBom = await CliRunner.RunAsync([tempRoot, "-o", noBomPath, "--no-bom"], stdoutNoBom, stderrNoBom);
+        Assert.Equal(CliExitCodes.Success, exitNoBom);
+        var noBomBytes = await File.ReadAllBytesAsync(noBomPath);
+        Assert.False(noBomBytes.Length >= 3 && noBomBytes[0] == 0xEF && noBomBytes[1] == 0xBB && noBomBytes[2] == 0xBF);
+
+        // 3. --config と CLI 引数の優先順位（CLI 指定項目のみ後勝ち、未指定の UseFullPath は config 値維持）
+        var cfg = new AppSettings();
+        cfg.Rules.ExcludeComments = false;
+        cfg.Export.Format = ExportFormat.Csv;
+        cfg.Export.UseFullPath = true;
+        cfg.Export.UseUtf8BomForFile = false;
+        new SettingsStore().Save(cfg, configPath);
+
+        using var stdoutCfg = new StringWriter();
+        using var stderrCfg = new StringWriter();
+        var exitCfg = await CliRunner.RunAsync(
+            [tempRoot, "--config", configPath, "-f", "tsv", "--bom", "--preset", "all", "-o", cfgOutPath],
+            stdoutCfg, stderrCfg);
+        Assert.Equal(CliExitCodes.Success, exitCfg);
+        var cfgBytes = await File.ReadAllBytesAsync(cfgOutPath);
+        Assert.True(cfgBytes.Length >= 3);
+        Assert.Equal(0xEF, cfgBytes[0]);
+        Assert.Equal(0xBB, cfgBytes[1]);
+        Assert.Equal(0xBF, cfgBytes[2]);
+        var cfgText = Encoding.UTF8.GetString(cfgBytes, 3, cfgBytes.Length - 3);
+        Assert.Contains("フォルダパス\tファイル名\t全体行数\t実質ロジック行数", cfgText);
+        Assert.Contains($"{subDir}\tSample.cs\t2\t1", cfgText);
+    }
+
+    [Fact]
+    public async Task CliRunner_WritesFailedFileWarningToStderr_AndSuppressesWithQuiet()
+    {
+        using var temp = new TempDirectoryScope("eloc_cli_warn");
+        var tempRoot = temp.Path;
+
+        await File.WriteAllTextAsync(temp.Combine("Ok.cs"), "public class Ok { public int Run() => 1; }\n");
+        await File.WriteAllBytesAsync(temp.Combine("Bad.cs"), [0x41, 0x00, 0x42]);
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var exitCode = await CliRunner.RunAsync([tempRoot], stdout, stderr);
+        Assert.Equal(CliExitCodes.Success, exitCode);
+        Assert.Contains("警告: 1 件のファイルをスキップしました。", stderr.ToString());
+        Assert.Contains("[BinaryFile]", stderr.ToString());
+
+        using var stdoutQuiet = new StringWriter();
+        using var stderrQuiet = new StringWriter();
+        var exitQuiet = await CliRunner.RunAsync([tempRoot, "-q"], stdoutQuiet, stderrQuiet);
+        Assert.Equal(CliExitCodes.Success, exitQuiet);
+        Assert.Equal(string.Empty, stderrQuiet.ToString());
     }
 }
