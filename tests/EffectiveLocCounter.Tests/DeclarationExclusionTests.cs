@@ -347,4 +347,122 @@ public sealed class DeclarationExclusionTests
         Assert.Equal(LineClassification.Logic, bothOff.LineDetails[6].PrimaryClassification);
         Assert.Equal(3, bothOff.EffectiveLines);
     }
+
+    [Fact]
+    public void BlockScopedNamespace_ExcludesHeaderOnlyAndKeepsBodyLogic()
+    {
+        var code = """
+            namespace MyApp.Services
+            {
+                public class Service
+                {
+                    public int Run() => 1;
+                }
+            }
+            """;
+
+        var result = Analyze(code);
+        Assert.Equal(LineClassification.NamespaceDeclaration, result.LineDetails![0].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[2].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[4].PrimaryClassification);
+        Assert.Equal(1, result.Breakdown.NamespaceDeclarationLines);
+        Assert.Equal(2, result.EffectiveLines);
+    }
+
+    [Fact]
+    public void InterfaceMembers_ExcludesIndexersEventsAndConstraints_PreservesDefaultBodies()
+    {
+        var code = """
+            public interface IRepository<T>
+                where T : class
+            {
+                T this[int index] { get; }
+                event EventHandler? Changed;
+                event EventHandler CustomEvent { add; remove; }
+                void Save(T item);
+                string Tag(T item) => item.ToString()!;
+            }
+            """;
+
+        var result = Analyze(code);
+        for (var i = 0; i <= 6; i++)
+        {
+            Assert.Equal(LineClassification.InterfaceDeclaration, result.LineDetails![i].PrimaryClassification);
+        }
+        Assert.Equal(LineClassification.Logic, result.LineDetails![7].PrimaryClassification);
+        Assert.Equal(LineClassification.InterfaceDeclaration, result.LineDetails[8].PrimaryClassification);
+        Assert.Equal(1, result.EffectiveLines);
+    }
+
+    [Fact]
+    public void IsSimpleInitializer_ExcludesSimpleExpressionsAndProtectsComplexInitializers()
+    {
+        var code = """
+            public class Initializers
+            {
+                private int _def = default(int);
+                private Type _type = typeof(string);
+                private int _size = sizeof(int);
+                private string _name = nameof(Initializers);
+                private int[] _empty = Array.Empty<int>();
+                private int _neg = -1;
+                private int _paren = (1);
+                private long _cast = (long)1;
+                private int _member = int.MaxValue;
+                private object _new = new object();
+                private List<int> _targetNew = new();
+                private int[] _arr = new int[] { 1, 2 };
+                private int[] _impArr = new[] { 1, 2 };
+                private List<int> _col = [1, 2];
+                private string _multiLine = @"line1
+            line2";
+                private List<int> _newWithInit = new List<int> { 1 };
+                private string _interp = $"{nameof(Initializers)}";
+                private int _sum = 1 + 2;
+                private int _call = Compute();
+            }
+            """;
+
+        var result = Analyze(code);
+        for (var i = 2; i <= 15; i++)
+        {
+            Assert.Equal(LineClassification.FieldOrConstant, result.LineDetails![i].PrimaryClassification);
+        }
+        for (var i = 16; i <= 21; i++)
+        {
+            Assert.Equal(LineClassification.Logic, result.LineDetails![i].PrimaryClassification);
+        }
+        Assert.Equal(14, result.Breakdown.FieldOrConstantLines);
+        Assert.Equal(7, result.EffectiveLines); // class + 6 protected logic lines
+    }
+
+    [Fact]
+    public void IndividualDeclarationTogglesOff_PreserveEachDeclarationKindAsLogic()
+    {
+        var nsCode = "namespace Demo;\nclass C {}";
+        var nsOff = Analyze(nsCode, new AnalysisOptions { ExcludeNamespaceDeclarations = false });
+        Assert.Equal(LineClassification.Logic, nsOff.LineDetails![0].PrimaryClassification);
+
+        var ifaceCode = "public interface IFoo { void Run(); }";
+        var ifaceOff = Analyze(ifaceCode, new AnalysisOptions { ExcludeInterfaces = false });
+        Assert.Equal(LineClassification.Logic, ifaceOff.LineDetails![0].PrimaryClassification);
+
+        var enumCode = "public enum Mode { A, B }";
+        var enumOff = Analyze(enumCode, new AnalysisOptions { ExcludeEnums = false });
+        Assert.Equal(LineClassification.Logic, enumOff.LineDetails![0].PrimaryClassification);
+
+        var recordCode = "public record Dto(int Id);";
+        var recordOff = Analyze(recordCode, new AnalysisOptions { ExcludeSimpleRecords = false });
+        Assert.Equal(LineClassification.Logic, recordOff.LineDetails![0].PrimaryClassification);
+
+        var propCode = "public class C { public int Id { get; set; } }";
+        var propOff = Analyze(propCode, new AnalysisOptions { ExcludeAutoProperties = false });
+        Assert.Equal(0, propOff.Breakdown.AutoPropertyLines);
+        Assert.Equal(LineClassification.Logic, propOff.LineDetails![0].PrimaryClassification);
+
+        var fieldCode = "public class C { public const int Max = 1; }";
+        var fieldOff = Analyze(fieldCode, new AnalysisOptions { ExcludeFieldsAndConstants = false });
+        Assert.Equal(0, fieldOff.Breakdown.FieldOrConstantLines);
+        Assert.Equal(LineClassification.Logic, fieldOff.LineDetails![0].PrimaryClassification);
+    }
 }

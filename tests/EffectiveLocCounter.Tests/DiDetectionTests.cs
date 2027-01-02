@@ -337,6 +337,146 @@ public sealed class DiDetectionTests
     }
 
     [Fact]
+    public void TraditionalConstructorDi_HandlesThisAssignmentThisChainingGlobalQualifierAndGenericWrappers()
+    {
+        var code = """
+            public class WrapperService
+            {
+                private readonly global::MyApp.IOrderRepository _repo;
+                private readonly IOptions<MyOpt> _options;
+                private readonly Lazy<IOrderRepository> _lazyRepo;
+                private readonly Func<IOrderRepository> _repoFactory;
+                private readonly ILogger _logger;
+
+                public WrapperService(
+                    global::MyApp.IOrderRepository repo,
+                    IOptions<MyOpt> options,
+                    Lazy<IOrderRepository> lazyRepo,
+                    Func<IOrderRepository> repoFactory)
+                {
+                    this._repo = repo;
+                    this._options = options;
+                    this._lazyRepo = lazyRepo;
+                    this._repoFactory = repoFactory;
+                }
+
+                public WrapperService(
+                    global::MyApp.IOrderRepository repo,
+                    IOptions<MyOpt> options,
+                    Lazy<IOrderRepository> lazyRepo,
+                    Func<IOrderRepository> repoFactory,
+                    ILogger logger)
+                    : this(repo, options, lazyRepo, repoFactory)
+                {
+                    _logger = logger;
+                }
+            }
+
+            public class NonDiWrapperService
+            {
+                private readonly Lazy<int> _lazyValue;
+                private readonly Func<string> _factory;
+
+                public NonDiWrapperService(Lazy<int> lazyValue, Func<string> factory)
+                {
+                    _lazyValue = lazyValue;
+                    _factory = factory;
+                }
+            }
+            """;
+
+        var result = Analyze(code, new AnalysisOptions { ExcludeFieldsAndConstants = false });
+
+        // global:: 修飾・IOptions・Lazy<I*>・Func<I*> と this._* 代入・: this(...) 転送はすべて DiBoilerplate
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[3].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[14].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[26].PrimaryClassification);
+
+        // 非DI型を包む Lazy<int> / Func<string> は DiOnlyLikelyServiceTypes = true で Logic 保護される
+        Assert.Equal(LineClassification.Logic, result.LineDetails[34].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[35].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[37].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[39].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[40].PrimaryClassification);
+    }
+
+    [Fact]
+    public void CustomDiTypeSuffixes_ControlsWhichConcreteTypesAreExcludedAsDi()
+    {
+        var code = """
+            public class CustomSuffixConsumer
+            {
+                private readonly OrderGateway _gateway;
+                private readonly OrderService _service;
+
+                public CustomSuffixConsumer(OrderGateway gateway, OrderService service)
+                {
+                    _gateway = gateway;
+                    _service = service;
+                }
+            }
+            """;
+
+        var result = Analyze(code, new AnalysisOptions
+        {
+            DiTypeSuffixes = ["Gateway"],
+            ExcludeFieldsAndConstants = false
+        });
+
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification); // _gateway
+        Assert.Equal(LineClassification.Logic, result.LineDetails[3].PrimaryClassification);         // _service (リスト外)
+        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[7].PrimaryClassification); // _gateway = gateway;
+        Assert.Equal(LineClassification.Logic, result.LineDetails[8].PrimaryClassification);         // _service = service;
+    }
+
+    [Fact]
+    public void ExcludeDiBoilerplateAndExcludeDiRegistrations_OperateIndependently()
+    {
+        var code = """
+            public class Combined
+            {
+                private readonly IOrderRepository _repo;
+
+                public Combined(IOrderRepository repo)
+                {
+                    _repo = repo;
+                }
+
+                public static void Register(IServiceCollection services)
+                {
+                    services.AddScoped<IOrderRepository, OrderRepository>();
+                }
+            }
+            """;
+
+        var ctorOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeDiBoilerplate = false,
+            ExcludeDiRegistrations = true,
+            ExcludeFieldsAndConstants = false
+        });
+        Assert.Equal(LineClassification.Logic, ctorOff.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, ctorOff.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, ctorOff.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, ctorOff.LineDetails[11].PrimaryClassification);
+
+        var regOff = Analyze(code, new AnalysisOptions
+        {
+            ExcludeDiBoilerplate = true,
+            ExcludeDiRegistrations = false,
+            ExcludeFieldsAndConstants = false
+        });
+        Assert.Equal(LineClassification.DiBoilerplate, regOff.LineDetails![2].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, regOff.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, regOff.LineDetails[6].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, regOff.LineDetails[11].PrimaryClassification);
+    }
+
+    [Fact]
     public void ExcludeAttributesFalse_CrossIfDiFieldOrMerge_DoesNotCollateralExcludeFieldAttributes()
     {
         var code = """

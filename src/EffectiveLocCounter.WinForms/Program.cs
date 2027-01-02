@@ -40,7 +40,7 @@ internal static class Program
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 
-        var startupFolder = ResolveStartupFolder(args);
+        var startupFolder = StartupOptions.ResolveStartupFolder(args);
 
         var services = new ServiceCollection();
         services.AddLogging(builder =>
@@ -128,26 +128,5 @@ internal static class Program
         }
 
         return Path.Combine(baseDir, "EffectiveLocCounter", "logs");
-    }
-
-    private static string? ResolveStartupFolder(string[] args)
-    {
-        if (args.Length == 0 || string.IsNullOrWhiteSpace(args[0]))
-        {
-            return null;
-        }
-
-        var candidate = args[0].Trim().Trim('"');
-        if (Directory.Exists(candidate))
-        {
-            return candidate;
-        }
-
-        if (File.Exists(candidate))
-        {
-            return Path.GetDirectoryName(candidate);
-        }
-
-        return null;
     }
 }

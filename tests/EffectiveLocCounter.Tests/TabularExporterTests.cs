@@ -239,4 +239,43 @@ public sealed class TabularExporterTests
             Assert.Equal(total, countedSum + excludedSum);
         }
     }
+
+    [Fact]
+    public void CsvAndTsvEscaping_HandlesCrLfAndLfNewlines()
+    {
+        Assert.Equal("\"a\nb\"", TabularExporter.EscapeField("a\nb", ','));
+        Assert.Equal("\"a\rb\"", TabularExporter.EscapeField("a\rb", ','));
+        Assert.Equal("\"a\r\nb\"", TabularExporter.EscapeField("a\r\nb", ','));
+        Assert.Equal("\"a\nb\"", TabularExporter.EscapeField("a\nb", '\t'));
+        Assert.Equal("\"a\r\nb\"", TabularExporter.EscapeField("a\r\nb", '\t'));
+
+        var files = new[]
+        {
+            SampleFile("Dir\nLine2", "/root/Dir\r\nLine2", "File\rName.cs", 10, 4)
+        };
+
+        var exporter = new TabularExporter();
+        var csv = exporter.ExportToString(files, new ExportSettings { Format = ExportFormat.Csv });
+        Assert.Contains("\"Dir\nLine2\",\"File\rName.cs\",10,4\r\n", csv);
+
+        var tsv = exporter.ExportToString(files, new ExportSettings { Format = ExportFormat.Tsv });
+        Assert.Contains("\"Dir\nLine2\"\t\"File\rName.cs\"\t10\t4\r\n", tsv);
+    }
+
+    [Fact]
+    public void ExportToString_EmptyFilesWithTotalAndBreakdown_OutputsZeroTotalRow()
+    {
+        var csv = new TabularExporter().ExportToString([], new ExportSettings
+        {
+            Format = ExportFormat.Csv,
+            IncludeBreakdownColumns = true,
+            IncludeTotalRow = true
+        });
+
+        var lines = csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(
+            ",TOTAL,0,0,0.0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,",
+            lines[1]);
+    }
 }

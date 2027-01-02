@@ -143,43 +143,6 @@ public sealed class TextEncodingDetector
         }
     }
 
-    /// <summary>
-    /// ストリーミングで行数のみを高速計測する（SourceLineNormalizer と同一の末尾改行・0バイト規約）。
-    /// </summary>
-    public static int CountPhysicalLines(string content)
-    {
-        if (string.IsNullOrEmpty(content))
-        {
-            return 0;
-        }
-
-        var lines = 0;
-        var i = 0;
-        var n = content.Length;
-        while (i < n)
-        {
-            lines++;
-            while (i < n && content[i] != '\r' && content[i] != '\n')
-            {
-                i++;
-            }
-
-            if (i < n)
-            {
-                if (content[i] == '\r' && i + 1 < n && content[i + 1] == '\n')
-                {
-                    i += 2;
-                }
-                else
-                {
-                    i++;
-                }
-            }
-        }
-
-        return lines;
-    }
-
     private static int TrimIncompleteUtf8Tail(byte[] bytes, int offset, int count, bool isTruncatedPrefix)
     {
         if (!isTruncatedPrefix || count == 0)
