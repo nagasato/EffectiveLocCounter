@@ -1,8 +1,9 @@
 using EffectiveLocCounter.Tests.TestSupport;
 using EffectiveLocCounter.WinForms;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.WinForms;
 
+[Trait("Category", "Integration")]
 public sealed class StartupOptionsTests
 {
     [Fact]

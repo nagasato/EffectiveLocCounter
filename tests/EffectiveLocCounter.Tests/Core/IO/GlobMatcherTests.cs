@@ -1,6 +1,6 @@
 using EffectiveLocCounter.Core.IO;
 
-namespace EffectiveLocCounter.Tests;
+namespace EffectiveLocCounter.Tests.Core.IO;
 
 public sealed class GlobMatcherTests
 {
