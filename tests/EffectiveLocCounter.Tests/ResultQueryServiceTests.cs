@@ -2,6 +2,7 @@ using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
 using EffectiveLocCounter.Core.Presets;
 using EffectiveLocCounter.Core.Services;
+using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
 
@@ -59,31 +60,25 @@ public sealed class ResultQueryServiceTests
     [Fact]
     public void SettingsStore_RoundTripsAppSettings()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"eloc_settings_{Guid.NewGuid():N}.json");
-        try
+        using var temp = new TempDirectoryScope("eloc_settings");
+        var tempFile = temp.Combine("settings.json");
+        var settings = new AppSettings
         {
-            var settings = new AppSettings
-            {
-                LastTargetDirectory = "/sample/repo"
-            };
-            settings.ApplyFromAnalysisOptions(AnalysisPresets.ApplyPreset(settings.ToAnalysisOptions(), AnalysisPresetKind.Basic));
-            settings.Export.Format = ExportFormat.Csv;
-            settings.Export.IncludeBreakdownColumns = true;
+            LastTargetDirectory = "/sample/repo"
+        };
+        settings.ApplyFromAnalysisOptions(AnalysisPresets.ApplyPreset(settings.ToAnalysisOptions(), AnalysisPresetKind.Basic));
+        settings.Export.Format = ExportFormat.Csv;
+        settings.Export.IncludeBreakdownColumns = true;
 
-            var store = new SettingsStore();
-            store.Save(settings, tempFile);
-            var loaded = store.LoadStrict(tempFile);
+        var store = new SettingsStore();
+        store.Save(settings, tempFile);
+        var loaded = store.LoadStrict(tempFile);
 
-            Assert.Equal("/sample/repo", loaded.LastTargetDirectory);
-            Assert.False(loaded.Rules.ExcludeAttributes);
-            Assert.True(loaded.Rules.ExcludeComments);
-            Assert.Equal(ExportFormat.Csv, loaded.Export.Format);
-            Assert.True(loaded.Export.IncludeBreakdownColumns);
-        }
-        finally
-        {
-            if (File.Exists(tempFile)) File.Delete(tempFile);
-        }
+        Assert.Equal("/sample/repo", loaded.LastTargetDirectory);
+        Assert.False(loaded.Rules.ExcludeAttributes);
+        Assert.True(loaded.Rules.ExcludeComments);
+        Assert.Equal(ExportFormat.Csv, loaded.Export.Format);
+        Assert.True(loaded.Export.IncludeBreakdownColumns);
     }
 
     private static FileAnalysisResult MakeFile(string relFolder, string fileName, int total, int effective) => new()

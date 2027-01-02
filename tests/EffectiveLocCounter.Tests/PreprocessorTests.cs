@@ -1,19 +1,12 @@
-using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
 
 public sealed class PreprocessorTests
 {
-    private readonly CSharpLineAnalyzer _analyzer = new();
-
-    private FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
-    {
-        var opts = options ?? new AnalysisOptions();
-        var result = _analyzer.Analyze("/repo/Cond.cs", "/repo", code, "UTF-8", opts, includeLineDetails: true);
-        SourceLineAndBasicTests.AssertInvariants(result, opts);
-        return result;
-    }
+    private static FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
+        => CSharpAnalyzerTestHelper.Analyze(code, options, "Cond.cs");
 
     [Fact]
     public void ThreeWayIfElifElse_AllBranchesAnalyzedWithFullAst()
@@ -45,30 +38,34 @@ public sealed class PreprocessorTests
     }
 
     [Fact]
-    public void NegatedCompoundCondition_AndCrossIfDiFieldOrMerge()
+    public void NegatedCompoundCondition_BothBranchesAnalyzedWithFullAst()
     {
         var code = """
-            public class DiagnosticService
+            public class ConditionalService
             {
-                private readonly ILogger _logger;
-
-                public DiagnosticService(ILogger logger)
-                {
             #if DEBUG && !TRACE
-                    _logger = logger;
+                // debug comment
+                public string DebugName { get; set; }
+                public int GetDebug() => 1;
             #else
-                    Console.WriteLine("release");
+                // release comment
+                public string ReleaseName { get; set; }
+                public int GetRelease() => 2;
             #endif
-                }
             }
             """;
 
-        var opts = new AnalysisOptions { ExcludeFieldsAndConstants = false };
-        var result = Analyze(code, opts);
-        // #if DEBUG && !TRACE のパスで _logger がDI代入されるため、#if外のフィールド行(index=2)もORマージでDiBoilerplateになる
-        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![2].PrimaryClassification);
-        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[7].PrimaryClassification);
+        var result = Analyze(code);
+        Assert.Equal(3, result.Breakdown.PreprocessorDirectiveLines);
+        Assert.Equal(2, result.Breakdown.CommentLines);
+        Assert.Equal(2, result.Breakdown.AutoPropertyLines);
+        Assert.Equal(LineClassification.Comment, result.LineDetails![3].PrimaryClassification);
+        Assert.Equal(LineClassification.AutoProperty, result.LineDetails[4].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, result.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.Comment, result.LineDetails[7].PrimaryClassification);
+        Assert.Equal(LineClassification.AutoProperty, result.LineDetails[8].PrimaryClassification);
         Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);
+        Assert.Equal(3, result.EffectiveLines); // class + GetDebug + GetRelease
     }
 
     [Fact]

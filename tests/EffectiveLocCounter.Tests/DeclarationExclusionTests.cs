@@ -1,19 +1,12 @@
-using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
 
 public sealed class DeclarationExclusionTests
 {
-    private readonly CSharpLineAnalyzer _analyzer = new();
-
-    private FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
-    {
-        var opts = options ?? new AnalysisOptions();
-        var result = _analyzer.Analyze("/repo/Sample.cs", "/repo", code, "UTF-8", opts, includeLineDetails: true);
-        SourceLineAndBasicTests.AssertInvariants(result, opts);
-        return result;
-    }
+    private static FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
+        => CSharpAnalyzerTestHelper.Analyze(code, options);
 
     [Fact]
     public void NamespaceAndAttributes_ExcludedOnlyWhenOnDedicatedLines()

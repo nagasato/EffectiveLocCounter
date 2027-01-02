@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using EffectiveLocCounter.Core.IO;
 using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
 
@@ -47,31 +48,24 @@ public sealed class TabularExporterTests
     public void ExportToFile_RespectsUtf8BomSetting_AndStringExportHasNoBom()
     {
         var files = new[] { SampleFile(".", "/root", "Program.cs", 10, 5) };
-        var bomPath = Path.Combine(Path.GetTempPath(), $"eloc_bom_{Guid.NewGuid():N}.tsv");
-        var noBomPath = Path.Combine(Path.GetTempPath(), $"eloc_nobom_{Guid.NewGuid():N}.tsv");
+        using var temp = new TempDirectoryScope("eloc_bom");
+        var bomPath = temp.Combine("bom.tsv");
+        var noBomPath = temp.Combine("nobom.tsv");
 
-        try
-        {
-            var exporter = new TabularExporter();
-            exporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = true }, bomPath);
-            var bomBytes = File.ReadAllBytes(bomPath);
-            Assert.True(bomBytes.Length >= 3);
-            Assert.Equal(0xEF, bomBytes[0]);
-            Assert.Equal(0xBB, bomBytes[1]);
-            Assert.Equal(0xBF, bomBytes[2]);
+        var exporter = new TabularExporter();
+        exporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = true }, bomPath);
+        var bomBytes = File.ReadAllBytes(bomPath);
+        Assert.True(bomBytes.Length >= 3);
+        Assert.Equal(0xEF, bomBytes[0]);
+        Assert.Equal(0xBB, bomBytes[1]);
+        Assert.Equal(0xBF, bomBytes[2]);
 
-            exporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = false }, noBomPath);
-            var noBomBytes = File.ReadAllBytes(noBomPath);
-            Assert.False(noBomBytes.Length >= 3 && noBomBytes[0] == 0xEF && noBomBytes[1] == 0xBB && noBomBytes[2] == 0xBF);
+        exporter.ExportToFile(files, new ExportSettings { UseUtf8BomForFile = false }, noBomPath);
+        var noBomBytes = File.ReadAllBytes(noBomPath);
+        Assert.False(noBomBytes.Length >= 3 && noBomBytes[0] == 0xEF && noBomBytes[1] == 0xBB && noBomBytes[2] == 0xBF);
 
-            var str = exporter.ExportToString(files, new ExportSettings { UseUtf8BomForFile = true });
-            Assert.False(str.StartsWith('\uFEFF'));
-        }
-        finally
-        {
-            if (File.Exists(bomPath)) File.Delete(bomPath);
-            if (File.Exists(noBomPath)) File.Delete(noBomPath);
-        }
+        var str = exporter.ExportToString(files, new ExportSettings { UseUtf8BomForFile = true });
+        Assert.False(str.StartsWith('\uFEFF'));
     }
 
     [Fact]

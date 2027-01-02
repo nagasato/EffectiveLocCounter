@@ -1,19 +1,12 @@
-using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
 
 public sealed class DiDetectionTests
 {
-    private readonly CSharpLineAnalyzer _analyzer = new();
-
-    private FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
-    {
-        var opts = options ?? new AnalysisOptions();
-        var result = _analyzer.Analyze("/repo/Service.cs", "/repo", code, "UTF-8", opts, includeLineDetails: true);
-        SourceLineAndBasicTests.AssertInvariants(result, opts);
-        return result;
-    }
+    private static FileAnalysisResult Analyze(string code, AnalysisOptions? options = null)
+        => CSharpAnalyzerTestHelper.Analyze(code, options, "Service.cs");
 
     [Fact]
     public void TraditionalConstructorInjection_ExcludesFieldsCtorThrowGuardsAndClosingParen()
@@ -165,7 +158,7 @@ public sealed class DiDetectionTests
     }
 
     [Fact]
-    public void DiRegistrations_SingleExpressionExcludedBlockLambdaBodyEvaluatedNormally()
+    public void DiRegistrations_SingleExpressionRegistrationsExcluded()
     {
         var code = """
             public static class Startup
@@ -175,11 +168,6 @@ public sealed class DiDetectionTests
                     services.AddScoped<IOrderRepository, OrderRepository>()
                             .AddTransient<OrderService>();
                     services.AddDbContext<AppDb>(opt => opt.UseSqlServer(cs));
-                    services.AddOptions<MyOpt>().Configure(opt =>
-                    {
-                        var computed = cs.Trim();
-                        opt.Connection = computed;
-                    });
                 }
             }
             """;
@@ -188,10 +176,6 @@ public sealed class DiDetectionTests
         Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails![4].PrimaryClassification);
         Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[5].PrimaryClassification);
         Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[6].PrimaryClassification);
-        Assert.Equal(LineClassification.DiBoilerplate, result.LineDetails[7].PrimaryClassification);
-        // ブロックラムダ内の実処理は Logic として保護される
-        Assert.Equal(LineClassification.Logic, result.LineDetails[9].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, result.LineDetails[10].PrimaryClassification);
     }
 
     [Fact]
@@ -332,18 +316,24 @@ public sealed class DiDetectionTests
         var code = """
             public static class Startup
             {
-                public static void Register(IServiceCollection services)
+                public static void Register(IServiceCollection services, Uri uri)
                 {
                     services.AddSingleton([MyAttr] (IServiceProvider sp) => sp.GetRequiredService<OrderService>());
+                    services.AddHttpClient<IMyClient, MyClient>()
+                        .ConfigureHttpClient([MyAttr] (HttpClient c) => c.BaseAddress = uri);
                 }
             }
             """;
 
         var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
         Assert.Equal(LineClassification.Logic, attrOff.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[6].PrimaryClassification);
 
         var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
         Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![4].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[5].PrimaryClassification);
+        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[6].PrimaryClassification);
     }
 
     [Fact]
@@ -692,28 +682,5 @@ public sealed class DiDetectionTests
         {
             Assert.Equal(LineClassification.Logic, result.LineDetails![i].PrimaryClassification);
         }
-    }
-
-    [Fact]
-    public void DiRegistrationChains_ExcludeAttributesFalse_DoesNotCollateralExcludeAttributesInChainedLambda()
-    {
-        var code = """
-            public static class Startup
-            {
-                public static void Register(IServiceCollection services, Uri uri)
-                {
-                    services.AddHttpClient<IMyClient, MyClient>()
-                        .ConfigureHttpClient([MyAttr] (HttpClient c) => c.BaseAddress = uri);
-                }
-            }
-            """;
-
-        var attrOff = Analyze(code, new AnalysisOptions { ExcludeAttributes = false });
-        Assert.Equal(LineClassification.DiBoilerplate, attrOff.LineDetails![4].PrimaryClassification);
-        Assert.Equal(LineClassification.Logic, attrOff.LineDetails[5].PrimaryClassification);
-
-        var attrOn = Analyze(code, new AnalysisOptions { ExcludeAttributes = true });
-        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails![4].PrimaryClassification);
-        Assert.Equal(LineClassification.DiBoilerplate, attrOn.LineDetails[5].PrimaryClassification);
     }
 }

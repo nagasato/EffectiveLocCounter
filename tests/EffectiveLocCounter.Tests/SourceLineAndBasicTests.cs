@@ -1,42 +1,12 @@
-using EffectiveLocCounter.Core.Analyzers.CSharp;
 using EffectiveLocCounter.Core.Models;
+using EffectiveLocCounter.Tests.TestSupport;
 
 namespace EffectiveLocCounter.Tests;
 
 public sealed class SourceLineAndBasicTests
 {
-    private readonly CSharpLineAnalyzer _analyzer = new();
-
-    private FileAnalysisResult Analyze(string code, AnalysisOptions? options = null, string fileName = "Sample.cs")
-    {
-        var opts = options ?? new AnalysisOptions();
-        var result = _analyzer.Analyze($"/repo/{fileName}", "/repo", code, "UTF-8", opts, includeLineDetails: true);
-        AssertInvariants(result, opts);
-        return result;
-    }
-
-    internal static void AssertInvariants(FileAnalysisResult result, AnalysisOptions options)
-    {
-        Assert.Equal(result.TotalLines, result.EffectiveLines + result.Breakdown.TotalExcluded);
-        Assert.Equal(result.EffectiveLines, result.Breakdown.LogicLines + result.Breakdown.SqlRepresentativeLines);
-
-        if (result.LineDetails is not null)
-        {
-            Assert.Equal(result.TotalLines, result.LineDetails.Count);
-            Assert.Equal(result.EffectiveLines, result.LineDetails.Count(l => l.IsCounted));
-        }
-
-        if (!options.ExcludeBlankLines) Assert.Equal(0, result.Breakdown.BlankLines);
-        if (!options.ExcludeComments) Assert.Equal(0, result.Breakdown.CommentLines);
-        if (!options.ExcludeSymbolOnlyLines) Assert.Equal(0, result.Breakdown.SymbolOnlyLines);
-        if (!options.ExcludeUsingDirectives) Assert.Equal(0, result.Breakdown.UsingDirectiveLines);
-        if (!options.ExcludePreprocessorDirectives) Assert.Equal(0, result.Breakdown.PreprocessorDirectiveLines);
-        if (!options.CompressMultiLineSqlToOneLine)
-        {
-            Assert.Equal(0, result.Breakdown.SqlRepresentativeLines);
-            Assert.Equal(0, result.Breakdown.SqlCompressedLines);
-        }
-    }
+    private static FileAnalysisResult Analyze(string code, AnalysisOptions? options = null, string fileName = "Sample.cs")
+        => CSharpAnalyzerTestHelper.Analyze(code, options, fileName);
 
     [Fact]
     public void EmptyFile_HasZeroTotalAndEffectiveLines()
